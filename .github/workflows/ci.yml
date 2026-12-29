@@ -72,7 +72,23 @@ jobs:
           npm run worker:check
 
       - name: Test browser conversion and workspace
-        run: npm run test:browser
+        shell: bash
+        run: |
+          browser_log="$RUNNER_TEMP/browser-tests.log"
+          if npm run test:browser 2>&1 | tee "$browser_log"; then
+            exit 0
+          fi
+          node --input-type=module - "$browser_log" <<'JS'
+          import { readFileSync } from 'node:fs';
+          const log = readFileSync(process.argv[2], 'utf8');
+          const findings = log.split(/\r?\n/)
+            .filter((line) => /^(?:✖|not ok)|Error:|FATAL:|ENOTFOUND|ENOENT/.test(line))
+            .map((line) => line.trim().slice(0, 360));
+          const summary = [...new Set(findings)].slice(0, 12).join('\n');
+          const escaped = summary.replaceAll('%', '%25').replaceAll('\n', '%0A');
+          console.log(`::error title=Browser regression suite::${escaped || 'See the browser test step for details.'}`);
+          JS
+          exit 1
 
       - name: Smoke-test the packaged Worker over HTTP
         shell: bash

@@ -1,9 +1,23 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 
 test('sandboxed MCP widget accepts launch parameters and active-view tool calls', { timeout: 30_000 }, async (t) => {
+  // Give the outer document a real HTTP origin while keeping the widget's
+  // sandboxed srcdoc opaque, as it is in the local MCP host.
+  const host = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><iframe title="MCP sandbox" sandbox="allow-scripts" width="900" height="780"></iframe>');
+  });
+  host.listen(0, '127.0.0.1');
+  await once(host, 'listening');
+  t.after(() => {
+    host.closeAllConnections();
+    return new Promise((resolve) => host.close(resolve));
+  });
   const browser = await chromium.launch({
     ...(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : { channel: 'chrome' }),
     chromiumSandbox: true,
@@ -15,7 +29,7 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
   const source = await readFile(new URL('../dist/ui/index.html', import.meta.url), 'utf8');
   const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; worker-src blob:; img-src blob: data:">';
   const html = source.replace('<head>', `<head>${csp}`);
-  await page.setContent('<iframe title="MCP sandbox" sandbox="allow-scripts" width="900" height="780"></iframe>');
+  await page.goto(`http://127.0.0.1:${host.address().port}/`);
   await page.evaluate((html) => {
     const iframe = document.querySelector('iframe');
     const responses = new Map();

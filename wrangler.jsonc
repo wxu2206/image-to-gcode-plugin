@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "image-to-gcode-chatgpt",
+  "main": "server/worker.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "mcp.imagetogcode.ca", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist/ui",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "run_worker_first": ["/health", "/mcp"]
+  },
+  "observability": { "enabled": false }
+}

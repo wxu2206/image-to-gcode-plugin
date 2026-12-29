@@ -1,0 +1,486 @@
+import { App, type McpUiHostContext } from '@modelcontextprotocol/ext-apps';
+import { Check, ChevronLeft, ChevronRight, Clipboard, Download, FileUp, Maximize2, Minimize2, Settings2, Type } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { readSource, startJob, textSource, type Job, type Source } from '../engine';
+import { workspaceSettingsSchema, type WorkspaceSettings } from '../shared/workspace';
+import { formatEstimatedDuration } from '../vendor/image-to-gcode/src/utils/duration';
+import { ToolpathPreview } from './ToolpathPreview';
+import { WorkspaceControls } from './WorkspaceControls';
+import {
+  applyParameters, initialLayout, initialPaper, initialProfile, initialSettings,
+  machineDefaults, ownPaperPlacement, paperDimensions, resize,
+} from './settings';
+import './style.css';
+
+const embedded = window.parent !== window;
+const supportedFiles = '.png,.jpg,.jpeg,.webp,.svg,.docx,.pdf,image/png,image/jpeg,image/webp,image/svg+xml,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+const initialConfiguration = {
+  settings: initialSettings,
+  profile: initialProfile,
+  paper: initialPaper,
+  layout: initialLayout,
+  mode: 'raster' as const,
+};
+type Configuration = Omit<typeof initialConfiguration, 'mode'> & { mode: 'raster' | 'contour' | 'grayscale' };
+
+function message(error: unknown) {
+  if (error instanceof DOMException && error.name === 'SecurityError') {
+    return 'This host blocked the local browser worker. Open imagetogcode.ca to convert the file.';
+  }
+  return error instanceof Error ? error.message : 'The conversion could not complete. Try again.';
+}
+
+function exportFilename(source: Source, page: number | undefined) {
+  const stem = source.name.replace(/\.[^.]*$/, '').replace(/[^\w.-]+/g, '-').replace(/^\.+/, '').slice(0, 80) || 'drawing';
+  return `${stem}${page === undefined ? '' : `-page-${page + 1}`}.gcode`;
+}
+
+function standaloneDownload(code: string, name: string) {
+  const url = URL.createObjectURL(new Blob([code], { type: 'text/plain' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function Workspace() {
+  const [configuration, setConfiguration] = useState<Configuration>(initialConfiguration);
+  const [source, setSource] = useState<Source>();
+  const [textOpen, setTextOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [page, setPage] = useState(0);
+  const [reading, setReading] = useState(false);
+  const [jobState, setJobState] = useState<{ request: object; job?: Job; error?: string }>();
+  const [progress, setProgress] = useState({ label: 'Preparing preview…', fraction: 0 });
+  const [sourceError, setSourceError] = useState<string>();
+  const [output, setOutput] = useState<{ job: Job; code: string }>();
+  const [exportError, setExportError] = useState('');
+  const [exportNotice, setExportNotice] = useState('');
+  const [reviewJob, setReviewJob] = useState<Job>();
+  const [exportingJob, setExportingJob] = useState<Job>();
+  const [hostContext, setHostContext] = useState<McpUiHostContext>();
+  const [hostApp, setHostApp] = useState<App>();
+  const [hostError, setHostError] = useState('');
+  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+  const [theme, setTheme] = useState<'dark' | 'light'>(systemTheme.matches ? 'dark' : 'light');
+  const fileInput = useRef<HTMLInputElement>(null);
+  const codeInput = useRef<HTMLTextAreaElement>(null);
+  const importController = useRef<AbortController>();
+  const pendingSettings = useRef<WorkspaceSettings>();
+  const { settings, profile, paper, layout, mode } = configuration;
+
+  const request = useMemo(() => ({ source, settings, profile, paper, layout, mode, page }), [source, settings, profile, paper, layout, mode, page]);
+  const currentJob = jobState?.request === request ? jobState.job : undefined;
+  const jobError = jobState?.request === request ? jobState.error : undefined;
+  const pending = Boolean(source && !currentJob && !jobError);
+  const readyCode = currentJob && reviewJob === currentJob && output?.job === currentJob ? output.code : undefined;
+  const canDownload = !embedded || Boolean(hostApp?.getHostCapabilities()?.downloadFile);
+  const canExpand = hostContext?.availableDisplayModes?.includes('fullscreen');
+  const ratio = source && source.kind !== 'text' ? source.width / source.height : settings.outputWidth / settings.outputHeight;
+
+  const current = useRef({ configuration, source, job: currentJob, page, pending });
+  current.current = { configuration, source, job: currentJob, page, pending };
+
+  const configure = useCallback((params: WorkspaceSettings) => {
+    const active = current.current.source;
+    if (!active) pendingSettings.current = { ...pendingSettings.current, ...params };
+    setConfiguration((previous) => ({
+      ...previous,
+      ...applyParameters(
+        previous.settings, previous.profile, previous.paper, params,
+        active && active.kind !== 'text' ? active.width / active.height : previous.settings.outputWidth / previous.settings.outputHeight,
+        active?.kind === 'text',
+      ),
+      mode: params.mode ?? previous.mode,
+    }));
+    setPage(0);
+    setExportError('');
+    setExportNotice('');
+  }, []);
+
+  const selectSource = useCallback((next: Source, launchSettings?: WorkspaceSettings) => {
+    const pending = launchSettings ?? pendingSettings.current;
+    pendingSettings.current = undefined;
+    setConfiguration((previous) => {
+      const active = current.current.source;
+      const aspect = next.width / next.height;
+      let settings = previous.settings;
+      if (next.kind === 'text' && active?.kind !== 'text') {
+        const dimensions = paperDimensions(previous.paper);
+        settings = { ...settings, outputWidth: dimensions.width, outputHeight: dimensions.height };
+      } else if (next.kind !== 'text' && settings.lockAspect) {
+        settings = resize(settings, 'outputWidth', settings.outputWidth, aspect);
+      }
+      const config = pending ? applyParameters(settings, previous.profile, previous.paper, pending, aspect, next.kind === 'text')
+        : { settings, profile: previous.profile, paper: previous.paper };
+      return { ...previous, ...config, mode: pending?.mode ?? previous.mode };
+    });
+    setSource(next);
+    setPage(0);
+    setSourceError(undefined);
+    setExportError('');
+    setExportNotice('');
+    if (next.kind === 'text') {
+      setText(next.text);
+      setTextOpen(true);
+    }
+  }, []);
+
+  const activeJobSummary = useCallback(() => {
+    const state = current.current;
+    const config = state.configuration;
+    const job = state.job;
+    return {
+      status: job ? 'preview_ready' : state.pending ? 'preparing_preview' : 'no_current_preview',
+      sourceType: state.source?.kind ?? null,
+      widthMm: Math.round(config.settings.outputWidth * 1000) / 1000,
+      heightMm: Math.round(config.settings.outputHeight * 1000) / 1000,
+      rotationDeg: config.settings.rotationDeg,
+      profile: config.profile.id,
+      movementCount: job?.stats.movementCount ?? null,
+      estimatedMinutes: job ? Math.round(job.stats.estimate.totalMinutes * 100) / 100 : null,
+      preflight: job?.preflight.status ?? null,
+      blockingCount: job?.preflight.blockingCount ?? null,
+      warningCount: job?.preflight.warningCount ?? null,
+      page: job?.textPage ? state.page + 1 : null,
+      pageCount: job?.textPage?.pageCount ?? null,
+    };
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const matchTheme = () => setTheme(media.matches ? 'dark' : 'light');
+    media.addEventListener('change', matchTheme);
+    return () => media.removeEventListener('change', matchTheme);
+  }, []);
+
+  useEffect(() => {
+    if (!embedded) return;
+    const app = new App({ name: 'Image to G-code', version: '0.1.0' }, { availableDisplayModes: ['inline', 'fullscreen'] });
+    let running = true;
+    function updateContext(context: McpUiHostContext) {
+      setHostContext((previous) => ({ ...previous, ...context }));
+      if (context.theme) setTheme(context.theme);
+    }
+    app.onhostcontextchanged = updateContext;
+    app.ontoolresult = (result) => {
+      if (result.structuredContent?.status !== 'workspace_requested') return;
+      const parsed = workspaceSettingsSchema.safeParse(result.structuredContent.settings ?? {});
+      if (!parsed.success) return;
+      const importedText = result._meta?.text;
+      if (typeof importedText === 'string' && importedText.length <= 500_000 && importedText.trim()) {
+        importController.current?.abort();
+        setReading(false);
+        selectSource(textSource(importedText), parsed.data);
+      } else configure(parsed.data);
+    };
+    app.registerTool('configure_active_conversion', {
+      title: 'Configure the active drawing',
+      description: 'Apply settings only to this open Image to G-code workspace. Returns an update request, not a generated preview. Never runs a machine or exports.',
+      inputSchema: workspaceSettingsSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, (params) => {
+      configure(params);
+      return { content: [{ type: 'text', text: 'Settings sent to the workspace. The preview updates if a source is loaded.' }], structuredContent: { status: 'settings_requested' } };
+    });
+    app.registerTool('get_active_job_summary', {
+      title: 'Read the active toolpath summary',
+      description: 'Read current dimensions, movement count, approximate runtime, and export preflight status from this workspace.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, () => ({ content: [], structuredContent: activeJobSummary() }));
+    void app.connect().then(() => {
+      if (!running) return;
+      setHostApp(app);
+      const context = app.getHostContext();
+      if (context) updateContext(context);
+    }).catch(() => {
+      if (running) setHostError('The host did not connect. Use the controls in this workspace.');
+    });
+    return () => {
+      running = false;
+      void app.close().catch(() => undefined);
+    };
+  }, [activeJobSummary, configure, selectSource]);
+
+  useEffect(() => {
+    if (!hostApp?.getHostCapabilities()?.updateModelContext) return;
+    const timer = window.setTimeout(() => {
+      void hostApp.updateModelContext({
+        structuredContent: activeJobSummary(),
+      }, { timeout: 2_000 }).catch(() => undefined);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [activeJobSummary, configuration, currentJob, hostApp, page, pending, source]);
+
+  useEffect(() => {
+    setJobState(undefined);
+    setReviewJob(undefined);
+    setOutput(undefined);
+    setExportError('');
+    setExportNotice('');
+    const { source, settings, profile, paper, layout, mode, page } = request;
+    if (!source) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setProgress({ label: 'Preparing preview…', fraction: 0 });
+      const textLayout = {
+        ...layout,
+        pageWidthMm: settings.outputWidth,
+        pageHeightMm: settings.outputHeight,
+        marginLeftMm: paper.margin,
+        marginRightMm: paper.margin,
+        marginTopMm: paper.margin,
+        marginBottomMm: paper.margin,
+      };
+      void startJob(source, settings, profile, textLayout, page, controller.signal, (label, fraction) => {
+        if (!controller.signal.aborted) setProgress({ label, fraction });
+      }, mode).then((job) => {
+        if (!controller.signal.aborted) setJobState({ request, job });
+      }).catch((error: unknown) => {
+        if (!controller.signal.aborted) setJobState({ request, error: message(error) });
+      });
+    }, 170);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [request]);
+
+  useEffect(() => () => importController.current?.abort(), []);
+
+  async function importFile(file: File) {
+    importController.current?.abort();
+    const controller = new AbortController();
+    importController.current = controller;
+    setReading(true);
+    setSource(undefined);
+    setSourceError(undefined);
+    setTextOpen(false);
+    setText('');
+    setExportError('');
+    setExportNotice('');
+    try {
+      const selected = await readSource(file, controller.signal);
+      if (!controller.signal.aborted) selectSource(selected);
+    } catch (error) {
+      if (!controller.signal.aborted) setSourceError(message(error));
+    } finally {
+      if (!controller.signal.aborted) setReading(false);
+    }
+  }
+
+  function plotText() {
+    if (!text.trim()) return;
+    importController.current?.abort();
+    setReading(false);
+    const edited = textSource(text);
+    selectSource(source?.kind === 'text' ? { ...source, text } : edited);
+  }
+
+  async function changeDisplayMode() {
+    if (!hostApp) return;
+    setHostError('');
+    try {
+      const result = await hostApp.requestDisplayMode({ mode: hostContext?.displayMode === 'fullscreen' ? 'inline' : 'fullscreen' });
+      setHostContext((previous) => ({ ...previous, displayMode: result.mode }));
+    } catch {
+      setHostError('This host did not change the display mode.');
+    }
+  }
+
+  async function inspect() {
+    if (!currentJob || reviewJob !== currentJob) return;
+    const job = currentJob;
+    setExportError('');
+    setExportNotice('');
+    setExportingJob(job);
+    try {
+      const code = await job.serialize(true);
+      if (current.current.job === job) setOutput({ job, code });
+    } catch (error) {
+      if (current.current.job === job) setExportError(message(error));
+    } finally {
+      setExportingJob((previous) => previous === job ? undefined : previous);
+    }
+  }
+
+  async function download() {
+    if (!source || !readyCode) return;
+    const name = exportFilename(source, currentJob?.textPage ? page : undefined);
+    setExportError('');
+    setExportNotice('');
+    try {
+      if (!embedded) standaloneDownload(readyCode, name);
+      else if (hostApp?.getHostCapabilities()?.downloadFile) {
+        const result = await hostApp.downloadFile({
+          contents: [{ type: 'resource', resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType: 'text/plain', text: readyCode } }],
+        });
+        if (result.isError) setExportError('The host did not download the file. Copy the G-code from the text field instead.');
+      }
+    } catch {
+      setExportError('The download did not complete. Copy the G-code from the text field instead.');
+    }
+  }
+
+  async function copy() {
+    if (!readyCode) return;
+    setExportError('');
+    setExportNotice('');
+    try {
+      await navigator.clipboard.writeText(readyCode);
+      setExportNotice('G-code copied.');
+    } catch {
+      codeInput.current?.focus();
+      codeInput.current?.select();
+      setExportNotice('The code is selected. Copy it using your browser or device.');
+    }
+  }
+
+  const attention = currentJob?.preflight.checks.filter((check) => check.severity !== 'pass') ?? [];
+  const pageInfo = currentJob?.textPage;
+  const sourceType = source?.kind === 'raster' ? 'Raster image' : source?.kind === 'vector' ? 'Native SVG' : 'Text';
+
+  return <main className="workspace" data-embedded={embedded} data-theme={hostContext?.theme ?? theme} data-mode={hostContext?.displayMode ?? 'inline'}>
+    <header className="masthead">
+      <div className="brand" aria-label="Image to G-code"><Settings2 size={19} aria-hidden="true" /> <span aria-hidden="true">image<span className="brand-accent">→</span>gcode</span></div>
+      {canExpand && <button type="button" className="icon-only" title={hostContext?.displayMode === 'fullscreen' ? 'Collapse workspace' : 'Expand workspace'}
+        aria-label={hostContext?.displayMode === 'fullscreen' ? 'Collapse workspace' : 'Expand workspace'} onClick={() => void changeDisplayMode()}>
+        {hostContext?.displayMode === 'fullscreen' ? <Minimize2 /> : <Maximize2 />}
+      </button>}
+    </header>
+    <div className="source-bar">
+      <div className="actions">
+        <input ref={fileInput} className="file-input" aria-label="Source file" type="file" accept={supportedFiles}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (file) void importFile(file);
+          }} />
+        <button type="button" className={source ? undefined : 'primary'} onClick={() => fileInput.current?.click()}>
+          <FileUp />{source ? 'Replace file' : 'Choose file'}
+        </button>
+        <button type="button" aria-expanded={textOpen} aria-controls="text-editor" onClick={() => setTextOpen(!textOpen)}><Type />{source?.kind === 'text' ? 'Edit text' : 'Enter text'}</button>
+      </div>
+      <div className="source-label" aria-live="polite">
+        {reading ? 'Reading source…' : source ? <>
+          <strong>{source.name}</strong>
+          <small>{sourceType}{source.kind === 'raster' ? ` · ${source.width} × ${source.height} px` : source.kind === 'text'
+            ? ` · ${source.text.length.toLocaleString()} characters`
+            : ` · ${Number(source.width.toFixed(1))} × ${Number(source.height.toFixed(1))} source units`}</small>
+        </> : 'PNG, JPEG, WebP, SVG, DOCX, text-based PDF'}
+      </div>
+    </div>
+    {textOpen && <div className="text-editor" id="text-editor">
+      <label className="field">Text to plot
+        <textarea rows={4} maxLength={500_000} value={text} onChange={(event) => setText(event.target.value)} />
+      </label>
+      <button type="button" disabled={!text.trim()} onClick={plotText}>Plot text</button>
+    </div>}
+    {sourceError && <p className="alert" role="alert">{sourceError}</p>}
+    {hostError && <p className="alert" role="status">{hostError}</p>}
+    <div className="workbench">
+      <div className="output-column">
+        <ToolpathPreview moves={currentJob?.moves} timing={currentJob?.timing} settings={settings} paper={paper} hasSource={Boolean(source)} pending={pending || reading} theme={hostContext?.theme ?? theme} />
+        <div className="job-status" role="status">
+          {pending ? <><progress max={1} value={progress.fraction || undefined} aria-label="Conversion progress" /><span>{progress.label}</span></>
+            : currentJob ? <><strong>Preview ready</strong><span>{currentJob.stats.movementCount.toLocaleString()} movements</span>
+              <span title="Estimated runtime is approximate">{formatEstimatedDuration(currentJob.stats.estimate.totalMinutes)}</span></>
+              : <span>{reading ? 'Reading source' : jobError ? 'Preview unavailable' : 'Waiting for a source'}</span>}
+        </div>
+        {jobError && <p className="alert" role="alert">{jobError}</p>}
+        {pageInfo && <div className="page-control">
+          <span>Page {page + 1} of {pageInfo.pageCount}</span>
+          <div className="actions">
+            <button type="button" className="icon-only" aria-label="Previous page" disabled={page < 1} onClick={() => setPage(page - 1)}><ChevronLeft /></button>
+            <button type="button" className="icon-only" aria-label="Next page" disabled={page + 1 >= pageInfo.pageCount} onClick={() => setPage(page + 1)}><ChevronRight /></button>
+          </div>
+        </div>}
+        {currentJob && <section className="preflight" aria-labelledby="preflight-title">
+          <div className="preflight-head">
+            <h2 id="preflight-title">Export preflight</h2>
+            <span className={currentJob.preflight.status}>
+              {currentJob.preflight.status === 'passed' ? <><Check /> Passed</> : currentJob.preflight.status === 'warnings'
+                ? `${currentJob.preflight.warningCount} warning${currentJob.preflight.warningCount === 1 ? '' : 's'}`
+                : `${currentJob.preflight.blockingCount} blocking`}
+            </span>
+          </div>
+          <p className="hint">{profile.name} · {settings.workWidth} × {settings.workHeight} mm work area</p>
+          {attention.length > 0 && <ul className="checks">
+            {attention.map((check) => <li key={check.id} className={check.severity}><strong>{check.title}</strong>{check.message && <span>{check.message}</span>}</li>)}
+          </ul>}
+          {currentJob.preflight.status !== 'blocked' && <>
+            <label className="checkbox review"><input type="checkbox" checked={reviewJob === currentJob} disabled={exportingJob === currentJob} onChange={(event) => {
+              setReviewJob(event.target.checked ? currentJob : undefined);
+              if (!event.target.checked) setOutput(undefined);
+            }} />I reviewed the preflight and will inspect the G-code before running it.</label>
+            <button type="button" disabled={reviewJob !== currentJob || exportingJob === currentJob} onClick={() => void inspect()}>
+              {exportingJob === currentJob ? 'Preparing G-code…' : 'Inspect G-code'}
+            </button>
+          </>}
+          {readyCode && <>
+            <label className="field code-field">Generated G-code
+              <textarea ref={codeInput} value={readyCode} readOnly spellCheck={false} rows={7} />
+            </label>
+            <div className="actions">
+              <button type="button" onClick={() => void copy()}><Clipboard />Copy G-code</button>
+              {canDownload && <button type="button" className="primary" onClick={() => void download()}><Download />Download G-code</button>}
+            </div>
+            {!canDownload && <p className="hint">This host does not offer downloads. Copy the code to a local .gcode file.</p>}
+          </>}
+          {exportError && <p role="alert" className="alert">{exportError}</p>}
+          {exportNotice && <p role="status" className="hint">{exportNotice}</p>}
+        </section>}
+      </div>
+      <WorkspaceControls
+        settings={settings} profile={profile} paper={paper} layout={layout} mode={mode} source={source}
+        updateSettings={(patch) => setConfiguration((config) => ({ ...config, settings: { ...config.settings, ...patch } }))}
+        selectProfile={(profile) => setConfiguration((config) => ({ ...config, profile, settings: machineDefaults(config.settings, profile) }))}
+        updateProfile={(patch) => setConfiguration((config) => ({ ...config, profile: { ...config.profile, ...patch } }))}
+        updatePaper={(patch) => {
+          setConfiguration((config) => {
+            const nextPaper = { ...config.paper, ...patch };
+            const dimensions = paperDimensions(nextPaper);
+            const settings = source?.kind === 'text' && patch.margin === undefined
+              ? { ...config.settings, outputWidth: dimensions.width, outputHeight: dimensions.height }
+              : config.settings;
+            return { ...config, paper: nextPaper, settings };
+          });
+          setPage(0);
+        }}
+        updateLayout={(patch) => {
+          setConfiguration((config) => ({ ...config, layout: { ...config.layout, ...patch } }));
+          setPage(0);
+        }}
+        setMode={(mode) => setConfiguration((config) => ({ ...config, mode }))}
+        resize={(axis, value) => {
+          setConfiguration((config) => ({ ...config, settings: resize(config.settings, axis, value, ratio) }));
+          setPage(0);
+        }}
+        place={(placement) => {
+          setConfiguration((config) => ({ ...config, settings: ownPaperPlacement(config.settings, config.paper, placement) }));
+          setPage(0);
+        }}
+        resetPlacement={() => {
+          setConfiguration((config) => ({
+            ...config,
+            settings: {
+              ...config.settings,
+              ...(source?.kind === 'text'
+                ? { outputWidth: paperDimensions(config.paper).width, outputHeight: paperDimensions(config.paper).height }
+                : resize(config.settings, 'outputWidth', initialSettings.outputWidth, ratio)),
+              offsetX: 0, offsetY: 0, rotationDeg: 0,
+            },
+          }));
+          setPage(0);
+        }}
+      />
+    </div>
+  </main>;
+}
+
+createRoot(document.getElementById('root')!).render(<Workspace />);

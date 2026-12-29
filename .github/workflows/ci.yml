@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Verify shared engine against its upstream commit
+        shell: bash
+        run: |
+          revision="$(cat vendor/image-to-gcode/REVISION)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          upstream_dir="$RUNNER_TEMP/image-to-gcode"
+          git init "$upstream_dir"
+          git -C "$upstream_dir" fetch --depth=1 https://github.com/wxu2206/image-to-gcode.git "$revision"
+          git -C "$upstream_dir" checkout --detach FETCH_HEAD
+          npm run vendor:refresh -- "$upstream_dir"
+          test -z "$(git status --porcelain -- vendor/image-to-gcode LICENSE)"
+
+      - name: Check pinned standalone application
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/image-to-gcode"
+          npm ci
+          npm test
+          npm run typecheck
+          npm run lint
+          npm run build
+
+      - name: Install plugin dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Run type checking
+        run: npm run typecheck
+
+      - name: Run linting
+        run: npm run lint
+
+      - name: Build plugin and dry-run Worker packaging
+        run: |
+          npm run build
+          npm run worker:check
+
+      - name: Test browser conversion and workspace
+        run: npm run test:browser
+
+      - name: Smoke-test the packaged Worker over HTTP
+        shell: bash
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          ./node_modules/.bin/wrangler dev --ip 127.0.0.1 --port 8787 --inspector-port 0 >"$RUNNER_TEMP/workerd.log" 2>&1 &
+          local_worker=$!
+          stop_worker() {
+            kill "$local_worker" 2>/dev/null || true
+            wait "$local_worker" 2>/dev/null || true
+          }
+          trap stop_worker EXIT
+          for attempt in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:8787/health >/dev/null; then
+              node scripts/check-deployment.mjs http://127.0.0.1:8787/mcp
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/workerd.log"
+          exit 1

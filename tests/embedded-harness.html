@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Image to G-code MCP widget harness</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; margin: 12px; }
+    iframe { width: min(100%, 960px); height: 735px; border: 1px solid #a4a8ac; display: block; }
+  </style>
+  <h1>MCP widget harness</h1>
+  <p id="status" role="status">Waiting for widget to connect…</p>
+  <p id="details"></p>
+  <iframe title="MCP sandbox" sandbox="allow-scripts"></iframe>
+  <script type="module" src="./embedded-harness.ts"></script>
+</html>

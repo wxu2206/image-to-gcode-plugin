@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import worker from "../server/worker.ts";
 import { WORKSPACE_TOOL, WORKSPACE_URI } from "../server/mcp.ts";
+import { attachmentOrigins } from "../shared/workspace.ts";
 
 const endpoint = new URL("https://mcp.imagetogcode.ca/mcp");
 const html = "<!doctype html><title>Image to G-code</title>";
@@ -44,9 +45,13 @@ test("initializes a stateless client and advertises a read-only workspace tool",
   assert.equal(tool.annotations?.openWorldHint, false);
   assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }]);
   assert.deepEqual(tool._meta?.ui, { resourceUri: WORKSPACE_URI, visibility: ["model"] });
+  assert.deepEqual(tool._meta?.["openai/fileParams"], ["file"]);
+  const file = tool.inputSchema.properties?.file as { properties?: object; required?: string[] };
+  assert.deepEqual(Object.keys(file.properties ?? {}).sort(), ["download_url", "file_id", "file_name", "mime_type"]);
+  assert.deepEqual(file.required?.sort(), ["download_url", "file_id"]);
 });
 
-test("lists and reads the widget with a policy that needs no network domains", async (t) => {
+test("lists and reads the widget with connections confined to attachment origins", async (t) => {
   const client = await connect(t);
   const { resources } = await client.listResources();
   assert.deepEqual(resources.map(({ uri, mimeType }) => ({ uri, mimeType })), [
@@ -57,7 +62,7 @@ test("lists and reads the widget with a policy that needs no network domains", a
   assert.equal(workspace.text, html);
   assert.equal(workspace.mimeType, RESOURCE_MIME_TYPE);
   assert.deepEqual(workspace._meta?.ui, {
-    csp: { connectDomains: [], resourceDomains: [], frameDomains: [] },
+    csp: { connectDomains: attachmentOrigins, resourceDomains: [], frameDomains: [] },
     permissions: { clipboardWrite: {} },
     prefersBorder: true,
   });
@@ -78,15 +83,28 @@ test("passes settings, keeps supplied text out of model-visible results, and cre
   assert.equal(nextResult._meta?.text, undefined);
 });
 
-test("rejects unsupported tools, file references and out-of-range setting values", async (t) => {
+test("passes a single attachment privately with drawing dimensions and speeds", async (t) => {
+  const client = await connect(t);
+  const file = { download_url: "https://files.oaiusercontent.com/test?signature=fixture", file_id: "file_fixture" };
+  const settings = { widthMm: 100, feedMmMin: 1200, travelMmMin: 2400 };
+  const result = await client.callTool({ name: WORKSPACE_TOOL, arguments: { file, settings } });
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(result.structuredContent, { status: "workspace_requested", settings });
+  assert.deepEqual(result._meta?.file, file);
+  assert.doesNotMatch(JSON.stringify(result.content), /file_fixture|signature/);
+});
+
+test("rejects unsupported tools, invalid attachments and out-of-range settings", async (t) => {
   const client = await connect(t);
   for (const args of [
     { settings: { feedMmMin: -1 } },
+    { settings: { travelMmMin: 0 } },
     { settings: { toolpathDetail: 0.01 } },
     { settings: { widthMm: "100" } },
     { settings: { threshold: 300 } },
     { settings: { toolOn: "CUSTOM_COMMAND" } },
     { file: { download_url: "https://example.com/input.svg" } },
+    { file: { download_url: "https://files.oaiusercontent.com/test", file_id: "file_fixture" }, text: "Hello" },
     { text: "a".repeat(8_001) },
   ]) {
     const result = await client.callTool({ name: WORKSPACE_TOOL, arguments: args });

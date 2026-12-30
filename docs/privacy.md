@@ -12,9 +12,9 @@ Cloudflare serves the Worker and handles normal request metadata, such as IP add
 
 Files you select in the workspace and text you type into its editor are processed in the browser. The workspace retains source data, preview geometry, and generated output in memory for the active job. Replacing the source or closing the workspace removes access to that job. Copying or downloading G-code creates an output you control. The app does not store your work for later sessions or send it to an analytics service.
 
-A source attached directly to a chat has already been provided to ChatGPT. The manual workspace file picker is a separate way to provide a source for local processing.
+A source attached directly to a chat has already been provided to ChatGPT. When you ask the app to convert it, ChatGPT can pass an attachment ID, a temporary download URL, and optional file information through the Worker to the widget. The widget downloads the file from a supported ChatGPT file delivery origin and processes it in the browser. The Worker does not retrieve or store the file contents. The manual workspace file picker is a separate way to provide a source for local processing.
 
-When the host supports it, the workspace sends ChatGPT a job summary with source type, dimensions, settings, movement count, estimated runtime, and preflight status. The summary omits file contents, file names, geometry, and G-code.
+When the host supports it, the workspace sends ChatGPT a job summary with source type, dimensions, settings, movement count, estimated runtime, and preflight status. The summary omits file IDs, download URLs, file contents, file names, geometry, and G-code.
 
 ## Support
 

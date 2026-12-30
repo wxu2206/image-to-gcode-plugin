@@ -3,6 +3,17 @@ import { z } from "zod";
 const dimensionMm = z.number().positive().max(1_000_000);
 const offsetMm = z.number().min(-1_000_000).max(1_000_000);
 
+export const attachmentOrigins = ["https://files.oaiusercontent.com", "https://chatgpt.com"];
+
+export const workspaceFileSchema = z.strictObject({
+  download_url: z.string().min(1).max(16_384).describe("Temporary download URL provided by ChatGPT."),
+  file_id: z.string().regex(/^[\w-]{1,256}$/).describe("Attachment ID provided by ChatGPT."),
+  mime_type: z.string().max(255).optional(),
+  file_name: z.string().max(255).optional(),
+});
+
+export type WorkspaceFile = z.infer<typeof workspaceFileSchema>;
+
 export const workspaceSettingsSchema = z.strictObject({
   widthMm: dimensionMm.optional().describe("Drawing width in millimetres."),
   heightMm: dimensionMm.optional().describe("Drawing height in millimetres."),
@@ -23,7 +34,8 @@ export const workspaceSettingsSchema = z.strictObject({
   profile: z.enum(["cnc", "pen", "laser", "grbl-pen", "grbl-laser", "marlin-pen", "generic"]).optional().describe("Machine profile. Choose only when the user identifies their machine type."),
   workWidthMm: dimensionMm.optional().describe("Machine work-area width in millimetres."),
   workHeightMm: dimensionMm.optional().describe("Machine work-area height in millimetres."),
-  feedMmMin: z.number().positive().max(1_000_000).optional().describe("Working feed rate in millimetres per minute."),
+  feedMmMin: dimensionMm.optional().describe("Drawing or cutting feed rate in mm/min. Convert units the user provides, for example 20 mm/s = 1200 mm/min."),
+  travelMmMin: dimensionMm.optional().describe("Non-working travel feed rate in mm/min. Set only if the user specifies travel speed."),
 });
 
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;

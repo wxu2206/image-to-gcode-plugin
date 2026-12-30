@@ -1,10 +1,10 @@
 # ChatGPT workspace
 
-`open_workspace` opens the Image to G-code widget and accepts initial conversion settings in millimetres and degrees. The Worker returns the validated settings and an MCP Apps resource reference. Generation and export happen in the widget. The server has no job store and cannot inspect local files, previews, or output G-code.
+`open_workspace` opens the Image to G-code widget and accepts a ChatGPT attachment reference together with initial dimensions, placement, and drawing or travel speeds. Settings use millimetres, degrees, and millimetres per minute. The Worker returns the validated settings, an MCP Apps resource reference, and any attachment reference in private widget metadata. Generation and export happen in the widget. The server has no job store and does not download attachment bytes.
 
 The Worker uses stateless Streamable HTTP at `/mcp`. It serves the built workspace from `ui://image-to-gcode/workspace.html`. The widget uses the MCP Apps host bridge to receive tool results and host context. The standalone Vite preview runs the same workspace without a ChatGPT host.
 
-The Worker validates tool parameters, limits MCP requests to 64 KiB, and rejects compressed request bodies and unapproved cross-origin browser requests. Responses from `/mcp` and `/health` carry `Cache-Control: no-store`. The widget resource declares no external connection or resource domains. Its bundled browser workers perform document extraction and conversion. A host that blocks local workers cannot perform those conversions.
+The Worker validates tool parameters, limits MCP requests to 64 KiB, and rejects compressed request bodies and unapproved cross-origin browser requests. Responses from `/mcp` and `/health` carry `Cache-Control: no-store`. The widget allows connections to the supported ChatGPT file delivery origins and downloads attachments directly with a size limit. Its bundled browser workers perform document extraction and conversion. A host that blocks local workers cannot perform those conversions.
 
 ## Local development
 
@@ -31,15 +31,15 @@ Build the widget, then run the browser regression suite with `npm run test:brows
 
 Once [the Worker deploys and passes its checks](cloudflare-deployment.md), enable developer mode in an authorized ChatGPT account and create an app pointing to `https://mcp.imagetogcode.ca/mcp`. The Worker is public and does not require app credentials. Follow OpenAI's current connection instructions if the settings labels differ or app creation requires workspace permission. [Connect to ChatGPT](https://developers.openai.com/plugins/deploy/connect-chatgpt)
 
-1. Start a chat with the app enabled. Ask, “Open Image to G-code for an A4 portrait drawing, 100 mm wide.”
-2. Use the workspace file picker to import a small PNG or SVG. The app currently reads files selected in its own picker. Download the source from the chat first if it only exists as a conversation attachment.
-3. Change the width and rotation in the widget. Check the preview, movement count, time estimate, and work-area warnings. Zoom the toolpath and check whether travel moves can be distinguished from working moves.
+1. Start a chat with the app enabled and attach a small PNG or SVG. Ask, “Convert this attachment in Image to G-code. Make it 100 mm wide, draw at 1,200 mm/min, and set travel to 2,400 mm/min.”
+2. Confirm that the widget opens the attachment, applies the settings, and generates a preview. If ChatGPT cannot supply a supported download, use the workspace file picker. The requested settings apply to that file too.
+3. Ask to make the drawing 80 mm wide and change the drawing speed to 900 mm/min. On hosts that support active-widget tools, verify that the new settings apply to the same source. Check the preview, estimated time, and work-area warnings.
 4. Configure the actual controller's pen or laser commands if required. Verify an invalid profile or out-of-bounds movement blocks export. With a valid job, inspect and copy or download the G-code. Availability of clipboard and downloads depends on the host.
 5. Try a text document with multiple pages, a malformed file, a narrow viewport, and both host themes. Check recovery by replacing the invalid source with a supported file.
 
 The developer settings and real ChatGPT tests are separate from local browser and MCP checks. Keep a record of the ChatGPT account and client used, including any missing host capabilities.
 
-The server tool opens a workspace with initial settings. Hosts that support widget tools can also expose adjustments and the active job summary for that workspace. Manual controls are always available, and reopening the widget may require reselecting the source.
+The server tool accepts one attachment using ChatGPT's file parameter API. Hosts that support widget tools can also update the active workspace and read its confirmed dimensions and speeds. Manual controls are always available, and reopening the widget may require reselecting the source. [ChatGPT file input reference](https://developers.openai.com/plugins/reference)
 
 ## Shared engine
 

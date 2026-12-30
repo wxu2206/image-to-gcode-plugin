@@ -6,7 +6,7 @@ import {
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { workspaceSettingsSchema } from "../shared/workspace.ts";
+import { attachmentOrigins, workspaceFileSchema, workspaceSettingsSchema } from "../shared/workspace.ts";
 
 export const WORKSPACE_URI = "ui://image-to-gcode/workspace.html";
 export const WORKSPACE_TOOL = "open_workspace";
@@ -14,7 +14,7 @@ export const WORKSPACE_TOOL = "open_workspace";
 const widgetDescription = "Adjust plotter, paper, and conversion settings, preview the toolpath, and inspect and export validated G-code.";
 const resourceMeta = {
   ui: {
-    csp: { connectDomains: [], resourceDomains: [], frameDomains: [] },
+    csp: { connectDomains: attachmentOrigins, resourceDomains: [], frameDomains: [] },
     permissions: { clipboardWrite: {} },
     prefersBorder: true,
   },
@@ -23,10 +23,13 @@ const resourceMeta = {
 
 const inputSchema = z.strictObject({
   settings: workspaceSettingsSchema.optional().describe("Initial settings. Omit settings the user has not specified."),
-  text: z.string().min(1).max(8_000).optional().describe(
-    "Optional short text to plot as handwriting. Include it only when the user explicitly asks to plot that text. For files or longer text, direct the user to the workspace file picker or text editor.",
+  file: workspaceFileSchema.optional().describe(
+    "One PNG, JPEG, WebP, SVG, DOCX, or text-based PDF attachment that the user asks to convert. Use the file reference supplied by ChatGPT. Omit when the user has not provided a file.",
   ),
-});
+  text: z.string().min(1).max(8_000).optional().describe(
+    "Optional short text to plot as handwriting. Include it only when the user explicitly asks to plot that text and omit it when a file is supplied.",
+  ),
+}).refine(({ file, text }) => !file || text === undefined, { message: "Choose one attachment or supply text, not both." });
 const outputSchema = z.strictObject({
   status: z.literal("workspace_requested"),
   settings: workspaceSettingsSchema,
@@ -57,29 +60,32 @@ export function createMcpServer(loadWorkspaceHtml: (signal: AbortSignal) => Prom
     {
       title: "Open Image to G-code",
       description:
-        "Open a conversion workspace for images, SVGs, and plotter handwriting with optional initial settings. " +
-        "Use this to start a new conversion or open the workspace when the user asks to preview or export a new drawing. " +
-        "Conversion and export happen in the workspace. This tool cannot access attachments, change an existing job, " +
-        "or confirm a preview or export. Ask the user to select their source in the workspace.",
+        "Open an Image to G-code conversion for an attachment or supplied text. If the user asks to convert an attached file, " +
+        "pass it in file and include requested dimensions, placement, and feed rates in settings in the same call. " +
+        "The widget imports and previews the source automatically when it has access to the file. " +
+        "If the attachment is unavailable, open the workspace for manual file selection. Export requires user review in the widget.",
       inputSchema,
       outputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
       _meta: {
         ui: { resourceUri: WORKSPACE_URI, visibility: ["model"] },
         securitySchemes: [{ type: "noauth" }],
+        "openai/fileParams": ["file"],
         "openai/toolInvocation/invoking": "Opening the conversion workspace",
         "openai/toolInvocation/invoked": "Conversion workspace opened",
       },
     },
-    ({ settings, text }) => ({
+    ({ settings, text, file }) => ({
       content: [{
         type: "text",
-        text: text
+        text: file
+          ? "The workspace will try to load the selected attachment and apply the requested settings. If the attachment is unavailable, choose the file in the workspace."
+          : text
           ? "Configure and preview the supplied text in the workspace."
           : "Choose a local file or enter text in the workspace to start converting.",
       }],
       structuredContent: { status: "workspace_requested" as const, settings: settings ?? {} },
-      ...(text === undefined ? {} : { _meta: { text } }),
+      ...(file ? { _meta: { file } } : text === undefined ? {} : { _meta: { text } }),
     }),
   );
 

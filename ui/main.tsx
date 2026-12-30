@@ -3,9 +3,10 @@ import { Check, ChevronLeft, ChevronRight, Clipboard, Download, FileUp, Maximize
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { readSource, startJob, textSource, type Job, type Source } from '../engine';
-import { workspaceSettingsSchema, type WorkspaceSettings } from '../shared/workspace';
+import { workspaceFileSchema, workspaceSettingsSchema, type WorkspaceSettings } from '../shared/workspace';
 import { formatEstimatedDuration } from '../vendor/image-to-gcode/src/utils/duration';
 import { ToolpathPreview } from './ToolpathPreview';
+import { readAttachment } from './attachment';
 import { WorkspaceControls } from './WorkspaceControls';
 import {
   applyParameters, initialLayout, initialPaper, initialProfile, initialSettings,
@@ -83,12 +84,12 @@ function Workspace() {
   const canExpand = hostContext?.availableDisplayModes?.includes('fullscreen');
   const ratio = source && source.kind !== 'text' ? source.width / source.height : settings.outputWidth / settings.outputHeight;
 
-  const current = useRef({ configuration, source, job: currentJob, page, pending });
-  current.current = { configuration, source, job: currentJob, page, pending };
+  const current = useRef({ configuration, source, job: currentJob, page, pending, reading });
+  current.current = { configuration, source, job: currentJob, page, pending, reading };
 
   const configure = useCallback((params: WorkspaceSettings) => {
     const active = current.current.source;
-    if (!active) pendingSettings.current = { ...pendingSettings.current, ...params };
+    if (!active || importController.current) pendingSettings.current = { ...pendingSettings.current, ...params };
     setConfiguration((previous) => ({
       ...previous,
       ...applyParameters(
@@ -131,16 +132,44 @@ function Workspace() {
     }
   }, []);
 
+  const importSource = useCallback(async (load: (signal: AbortSignal) => File | Promise<File>, launchSettings?: WorkspaceSettings) => {
+    importController.current?.abort();
+    const controller = new AbortController();
+    importController.current = controller;
+    if (launchSettings) pendingSettings.current = launchSettings;
+    setReading(true);
+    setSource(undefined);
+    setSourceError(undefined);
+    setTextOpen(false);
+    setText('');
+    setExportError('');
+    setExportNotice('');
+    try {
+      const file = await load(controller.signal);
+      const selected = await readSource(file, controller.signal);
+      if (!controller.signal.aborted) selectSource(selected);
+    } catch (error) {
+      if (!controller.signal.aborted) setSourceError(message(error));
+    } finally {
+      if (importController.current === controller) {
+        importController.current = undefined;
+        setReading(false);
+      }
+    }
+  }, [selectSource]);
+
   const activeJobSummary = useCallback(() => {
     const state = current.current;
     const config = state.configuration;
     const job = state.job;
     return {
-      status: job ? 'preview_ready' : state.pending ? 'preparing_preview' : 'no_current_preview',
+      status: job ? 'preview_ready' : state.reading ? 'importing_source' : state.pending ? 'preparing_preview' : 'no_current_preview',
       sourceType: state.source?.kind ?? null,
       widthMm: Math.round(config.settings.outputWidth * 1000) / 1000,
       heightMm: Math.round(config.settings.outputHeight * 1000) / 1000,
       rotationDeg: config.settings.rotationDeg,
+      feedMmMin: config.settings.feed,
+      travelMmMin: config.settings.travel,
       profile: config.profile.id,
       movementCount: job?.stats.movementCount ?? null,
       estimatedMinutes: job ? Math.round(job.stats.estimate.totalMinutes * 100) / 100 : null,
@@ -172,16 +201,35 @@ function Workspace() {
       if (result.structuredContent?.status !== 'workspace_requested') return;
       const parsed = workspaceSettingsSchema.safeParse(result.structuredContent.settings ?? {});
       if (!parsed.success) return;
+      if (result._meta?.file !== undefined) {
+        const attachment = workspaceFileSchema.safeParse(result._meta.file);
+        if (!attachment.success) {
+          configure(parsed.data);
+          setSourceError('ChatGPT did not provide a valid attachment. Choose the file in the workspace.');
+          return;
+        }
+        void importSource(async (signal) => {
+          try {
+            return await readAttachment(attachment.data, signal);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof RangeError) throw error;
+            throw new Error('This attachment could not be loaded from ChatGPT. Choose the file in the workspace.');
+          }
+        }, parsed.data);
+        return;
+      }
       const importedText = result._meta?.text;
       if (typeof importedText === 'string' && importedText.length <= 500_000 && importedText.trim()) {
         importController.current?.abort();
+        importController.current = undefined;
         setReading(false);
         selectSource(textSource(importedText), parsed.data);
       } else configure(parsed.data);
     };
     app.registerTool('configure_active_conversion', {
       title: 'Configure the active drawing',
-      description: 'Apply settings only to this open Image to G-code workspace. Returns an update request, not a generated preview. Never runs a machine or exports.',
+      description: 'Update the dimensions, drawing feed, travel speed, or other settings of this workspace. Omit settings the user did not ask to change. Returns an update request while the preview recalculates.',
       inputSchema: workspaceSettingsSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, (params) => {
@@ -190,7 +238,7 @@ function Workspace() {
     });
     app.registerTool('get_active_job_summary', {
       title: 'Read the active toolpath summary',
-      description: 'Read current dimensions, movement count, approximate runtime, and export preflight status from this workspace.',
+      description: 'Read current dimensions, drawing and travel speeds, movement count, approximate runtime, and export preflight status.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, () => ({ content: [], structuredContent: activeJobSummary() }));
     void app.connect().then(() => {
@@ -205,7 +253,7 @@ function Workspace() {
       running = false;
       void app.close().catch(() => undefined);
     };
-  }, [activeJobSummary, configure, selectSource]);
+  }, [activeJobSummary, configure, importSource, selectSource]);
 
   useEffect(() => {
     if (!hostApp?.getHostCapabilities()?.updateModelContext) return;
@@ -215,7 +263,7 @@ function Workspace() {
       }, { timeout: 2_000 }).catch(() => undefined);
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [activeJobSummary, configuration, currentJob, hostApp, page, pending, source]);
+  }, [activeJobSummary, configuration, currentJob, hostApp, page, pending, reading, source]);
 
   useEffect(() => {
     setJobState(undefined);
@@ -253,30 +301,10 @@ function Workspace() {
 
   useEffect(() => () => importController.current?.abort(), []);
 
-  async function importFile(file: File) {
-    importController.current?.abort();
-    const controller = new AbortController();
-    importController.current = controller;
-    setReading(true);
-    setSource(undefined);
-    setSourceError(undefined);
-    setTextOpen(false);
-    setText('');
-    setExportError('');
-    setExportNotice('');
-    try {
-      const selected = await readSource(file, controller.signal);
-      if (!controller.signal.aborted) selectSource(selected);
-    } catch (error) {
-      if (!controller.signal.aborted) setSourceError(message(error));
-    } finally {
-      if (!controller.signal.aborted) setReading(false);
-    }
-  }
-
   function plotText() {
     if (!text.trim()) return;
     importController.current?.abort();
+    importController.current = undefined;
     setReading(false);
     const edited = textSource(text);
     selectSource(source?.kind === 'text' ? { ...source, text } : edited);
@@ -359,7 +387,7 @@ function Workspace() {
           onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = '';
-            if (file) void importFile(file);
+            if (file) void importSource(() => file);
           }} />
         <button type="button" className={source ? undefined : 'primary'} onClick={() => fileInput.current?.click()}>
           <FileUp />{source ? 'Replace file' : 'Choose file'}

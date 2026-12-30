@@ -47,6 +47,7 @@ test('conversion browser suite passes all cases', wait, async (t) => {
 test('compiled workspace previews selected files and downloads reviewed G-code', { timeout: 30_000 }, async (t) => {
   const page = await browser.newPage({ acceptDownloads: true, viewport: { width: 960, height: 940 } });
   t.after(() => page.close());
+  page.setDefaultTimeout(5_000);
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(origin(built));
@@ -89,9 +90,10 @@ test('compiled workspace previews selected files and downloads reviewed G-code',
   await page.getByRole('alert').filter({ hasText: 'The current drawing is still loaded.' }).waitFor(wait);
   assert.equal(await page.getByText('Preview ready', { exact: true }).isVisible(), true);
   assert.equal(await output.inputValue(), code);
-  const downloaded = page.waitForEvent('download');
-  await page.getByRole('button', { name: /Download/ }).click();
-  const file = await downloaded;
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download G-code' }).click(),
+  ]);
   assert.match(file.suggestedFilename(), /drawing\.(?:nc|gcode)$/);
   assert.match(await readFile(await file.path(), 'utf8'), /G21/);
   assert.deepEqual(pageErrors, []);

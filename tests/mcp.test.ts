@@ -4,7 +4,7 @@ import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import worker from "../server/worker.ts";
-import { WORKSPACE_TOOL, WORKSPACE_URI } from "../server/mcp.ts";
+import { IMPORT_FILE_TOOL, WORKSPACE_TOOL, WORKSPACE_URI } from "../server/mcp.ts";
 import { attachmentOrigins } from "../shared/workspace.ts";
 
 const endpoint = new URL("https://mcp.imagetogcode.ca/mcp");
@@ -31,22 +31,28 @@ async function connect(t: TestContext, bindings = env) {
   return client;
 }
 
-test("initializes a stateless client and advertises a read-only workspace tool", async (t) => {
+test("advertises separate workspace and required-file import tools", async (t) => {
   const client = await connect(t);
   assert.equal(client.getServerVersion()?.name, "image-to-gcode");
   assert.ok(client.getServerCapabilities()?.resources);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 1);
-  const [tool] = tools;
-  assert.equal(tool.name, WORKSPACE_TOOL);
-  assert.equal(tool.inputSchema.additionalProperties, false);
-  assert.ok(tool.outputSchema);
-  assert.equal(tool.annotations?.readOnlyHint, true);
-  assert.equal(tool.annotations?.openWorldHint, false);
-  assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }]);
-  assert.deepEqual(tool._meta?.ui, { resourceUri: WORKSPACE_URI, visibility: ["model"] });
-  assert.deepEqual(tool._meta?.["openai/fileParams"], ["file"]);
-  const file = tool.inputSchema.properties?.file as { properties?: object; required?: string[] };
+  assert.equal(tools.length, 2);
+  const workspace = tools.find(({ name }) => name === WORKSPACE_TOOL);
+  const importer = tools.find(({ name }) => name === IMPORT_FILE_TOOL);
+  assert.ok(workspace);
+  assert.ok(importer);
+  for (const tool of [workspace, importer]) {
+    assert.equal(tool.inputSchema.additionalProperties, false);
+    assert.ok(tool.outputSchema);
+    assert.equal(tool.annotations?.readOnlyHint, true);
+    assert.equal(tool.annotations?.openWorldHint, false);
+    assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }]);
+    assert.deepEqual(tool._meta?.ui, { resourceUri: WORKSPACE_URI, visibility: ["model"] });
+  }
+  assert.equal(workspace._meta?.["openai/fileParams"], undefined);
+  assert.deepEqual(importer._meta?.["openai/fileParams"], ["file"]);
+  assert.deepEqual(importer.inputSchema.required, ["file"]);
+  const file = importer.inputSchema.properties?.file as { properties?: object; required?: string[] };
   assert.deepEqual(Object.keys(file.properties ?? {}).sort(), ["download_url", "file_id", "file_name", "mime_type"]);
   assert.deepEqual(file.required?.sort(), ["download_url", "file_id"]);
 });
@@ -87,9 +93,9 @@ test("passes a single attachment privately with drawing dimensions and speeds", 
   const client = await connect(t);
   const file = { download_url: "https://files.oaiusercontent.com/test?signature=fixture", file_id: "file_fixture" };
   const settings = { widthMm: 100, feedMmMin: 1200, travelMmMin: 2400 };
-  const result = await client.callTool({ name: WORKSPACE_TOOL, arguments: { file, settings } });
+  const result = await client.callTool({ name: IMPORT_FILE_TOOL, arguments: { file, settings } });
   assert.equal(result.isError, undefined);
-  assert.deepEqual(result.structuredContent, { status: "workspace_requested", settings });
+  assert.deepEqual(result.structuredContent, { status: "attachment_requested", settings });
   assert.deepEqual(result._meta?.file, file);
   assert.doesNotMatch(JSON.stringify(result.content), /file_fixture|signature/);
 });
@@ -103,15 +109,19 @@ test("rejects unsupported tools, invalid attachments and out-of-range settings",
     { settings: { widthMm: "100" } },
     { settings: { threshold: 300 } },
     { settings: { toolOn: "CUSTOM_COMMAND" } },
-    { file: { download_url: "https://example.com/input.svg" } },
-    { file: { download_url: "https://files.oaiusercontent.com/test", file_id: "file_fixture" }, text: "Hello" },
     { text: "a".repeat(8_001) },
   ]) {
     const result = await client.callTool({ name: WORKSPACE_TOOL, arguments: args });
     assert.equal(result.isError, true, JSON.stringify(args).slice(0, 200));
   }
-  const result = await client.callTool({ name: "export_gcode" });
-  assert.equal(result.isError, true);
+  const missingFile = await client.callTool({ name: IMPORT_FILE_TOOL, arguments: { settings: { widthMm: 100 } } });
+  const missingId = await client.callTool({
+    name: IMPORT_FILE_TOOL, arguments: { file: { download_url: "https://files.oaiusercontent.com/test" } },
+  });
+  const unsupported = await client.callTool({ name: "export_gcode" });
+  assert.equal(missingFile.isError, true);
+  assert.equal(missingId.isError, true);
+  assert.equal(unsupported.isError, true);
 });
 
 test("sanitizes missing workspace asset errors", async (t) => {

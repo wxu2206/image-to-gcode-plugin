@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 const websites = ['https://imagetogcode.ca/', 'https://image-to-gcode.pages.dev/'];
 const resourceUri = 'ui://image-to-gcode/workspace.html';
 const toolName = 'open_workspace';
+const importToolName = 'import_chat_file';
 const args = process.argv.slice(2);
 const timeoutMs = 15000;
 
@@ -65,6 +66,11 @@ async function checkPlugin(url) {
     assert.equal(tool.annotations?.destructiveHint, false);
     assert.equal(tool.annotations?.openWorldHint, false);
     assert.equal(tool._meta?.ui?.resourceUri, resourceUri);
+    const importer = tools.find(({ name }) => name === importToolName);
+    assert.ok(importer, `Missing tool ${importToolName}`);
+    assert.deepEqual(importer._meta?.['openai/fileParams'], ['file']);
+    assert.deepEqual(importer.inputSchema.required, ['file']);
+    assert.equal(importer._meta?.ui?.resourceUri, resourceUri);
 
     const { resources } = await client.listResources(undefined, { timeout: timeoutMs });
     assert.ok(resources.some(({ uri }) => uri === resourceUri), `Missing resource ${resourceUri}`);
@@ -81,6 +87,14 @@ async function checkPlugin(url) {
     );
     assert.equal(result.isError ?? false, false);
     assert.deepEqual(result.structuredContent, { status: 'workspace_requested', settings });
+
+    const file = { file_id: 'file_smoke_test', download_url: 'https://files.oaiusercontent.com/smoke-test' };
+    const imported = await client.callTool(
+      { name: importToolName, arguments: { file, settings } }, undefined, { timeout: timeoutMs },
+    );
+    assert.equal(imported.isError ?? false, false);
+    assert.deepEqual(imported.structuredContent, { status: 'attachment_requested', settings });
+    assert.deepEqual(imported._meta?.file, file);
 
     const invalid = await client.callTool(
       { name: toolName, arguments: { unexpectedSmokeTestParameter: true } },

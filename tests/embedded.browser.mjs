@@ -52,7 +52,7 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
         method: 'ui/notifications/tool-result',
         params: {
           content: [],
-          structuredContent: { status: 'workspace_requested', settings },
+          structuredContent: { status: 'attachment_requested', settings },
           _meta: { file },
         },
       }),

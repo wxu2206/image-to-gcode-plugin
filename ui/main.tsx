@@ -198,11 +198,14 @@ function Workspace() {
     }
     app.onhostcontextchanged = updateContext;
     app.ontoolresult = (result) => {
-      if (result.structuredContent?.status !== 'workspace_requested') return;
-      const parsed = workspaceSettingsSchema.safeParse(result.structuredContent.settings ?? {});
+      const workspace = result.structuredContent;
+      if (!workspace) return;
+      const status = workspace.status;
+      if (status !== 'workspace_requested' && status !== 'attachment_requested') return;
+      const parsed = workspaceSettingsSchema.safeParse(workspace.settings ?? {});
       if (!parsed.success) return;
-      if (result._meta?.file !== undefined) {
-        const attachment = workspaceFileSchema.safeParse(result._meta.file);
+      if (status === 'attachment_requested') {
+        const attachment = workspaceFileSchema.safeParse(result._meta?.file);
         if (!attachment.success) {
           configure(parsed.data);
           setSourceError('ChatGPT did not provide a valid attachment. Choose the file in the workspace.');

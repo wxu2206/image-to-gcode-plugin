@@ -4,8 +4,8 @@
 
 The ChatGPT app for [Image to G-code](https://github.com/wxu2206/image-to-gcode), a browser-based image, vector, and document converter for plotters, CNC routers, and compatible laser machines. The ChatGPT workspace uses the same conversion engine and post-processors as [the standalone app](https://imagetogcode.ca/).
 
-* Import PNG, JPEG, WebP, SVG, DOCX, or a text-based PDF using the workspace file picker. You can also type text directly.
-* Set paper dimensions, position the drawing, and choose a machine profile.
+* Ask ChatGPT to open an attached PNG, JPEG, WebP, SVG, DOCX, or text-based PDF in Image to G-code. You can also pick a file in the workspace or type text directly.
+* Set drawing dimensions, paper placement, and drawing and travel speeds in the same request or in the workspace.
 * Preview the toolpath, inspect the estimated runtime and validation results, then export G-code. Text and document jobs can span multiple output pages.
 
 Conversion runs in the browser. The Worker serves the workspace and receives the settings supplied in ChatGPT tool calls. See the [privacy notice](docs/privacy.md) and [workspace guide](docs/chatgpt-plugin.md) for data handling and format limits.

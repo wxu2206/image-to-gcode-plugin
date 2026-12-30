@@ -1,0 +1,13 @@
+export type Point = { x: number; y: number; z?: number; intensity?: number };
+export type Path = { id: string; points: Point[]; kind: 'work' | 'travel' };
+export type Toolpath = { paths: Path[]; width: number; height: number; mode: ConversionMode };
+export type ConversionMode = 'raster' | 'contour' | 'grayscale' | 'vector' | 'text';
+export type Origin = 'bottom-left' | 'top-left' | 'center';
+export type Units = 'mm' | 'in';
+export type PreviewQuality = 'low' | 'balanced' | 'high' | 'full';
+export type NoiseCleanup = 'off' | 'light' | 'normal' | 'strong';
+export type PostProcessorId = 'generic' | 'grbl-pen' | 'grbl-laser' | 'marlin-pen' | 'generic-cnc';
+export type MachineProfile = { id: string; name: string; kind: 'cnc'|'pen'|'laser'; postProcessorId: PostProcessorId; header: string; footer: string; toolOn: string; toolOff: string; safeZ: number; workZ: number; passDepth: number; feed: number; travel: number };
+export type Settings = { units: Units; workWidth:number; workHeight:number; outputWidth:number; outputHeight:number; lockAspect:boolean; offsetX:number; offsetY:number; rotationDeg:number; origin:Origin; invertX:boolean; invertY:boolean; feed:number; travel:number; safeZ:number; workZ:number; maxDepth:number; passes:number; lineSpacing:number; precision:number; threshold:number; serpentine:boolean; simplify:number; toolpathDetail:number; noiseCleanup:NoiseCleanup; previewQuality:PreviewQuality; brightness:number; contrast:number; invert:boolean; filter:'grayscale'|'threshold'|'edge'|'dither'; fit:boolean };
+export type Move = { command:'G0'|'G1'; from:Point; to:Point; working:boolean; feed?:number; pathId?:string; zOnly?:boolean };
+export type GcodeResult = { code:string; moves:Move[]; warnings:string[] };

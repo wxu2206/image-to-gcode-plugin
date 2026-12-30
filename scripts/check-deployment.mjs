@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+const websites = ['https://imagetogcode.ca/', 'https://image-to-gcode.pages.dev/'];
+const resourceUri = 'ui://image-to-gcode/workspace.html';
+const toolName = 'open_workspace';
+const args = process.argv.slice(2);
+const timeoutMs = 15000;
+
+async function checkWebsites() {
+  for (const website of websites) {
+    const response = await fetch(website, { signal: AbortSignal.timeout(timeoutMs) });
+    assert.ok(response.ok, `${website} returned ${response.status}`);
+    assert.match(response.headers.get('content-type') ?? '', /^text\/html\b/);
+    assert.match(await response.text(), /Image to G-code/i);
+    console.log(`${website} is serving the standalone application over HTTPS.`);
+  }
+}
+
+async function checkPlugin(url) {
+  assert.equal(url.pathname, '/mcp');
+  if (url.protocol !== 'https:') {
+    assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname), 'Remote MCP smoke tests require HTTPS.');
+  }
+
+  const health = await fetch(new URL('/health', url), { signal: AbortSignal.timeout(timeoutMs) });
+  assert.equal(health.status, 200);
+  assert.match(health.headers.get('cache-control') ?? '', /\bno-store\b/i);
+  assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(await health.json(), { status: 'ok' });
+
+  const deniedOrigin = await fetch(url, {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://example.invalid', 'Access-Control-Request-Method': 'POST' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  assert.equal(deniedOrigin.status, 403);
+  assert.equal(deniedOrigin.headers.get('access-control-allow-origin'), null);
+  await deniedOrigin.body?.cancel();
+
+  const allowedOrigin = await fetch(url, {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://chatgpt.com', 'Access-Control-Request-Method': 'POST' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  assert.equal(allowedOrigin.status, 204);
+  assert.equal(allowedOrigin.headers.get('access-control-allow-origin'), 'https://chatgpt.com');
+
+  const client = new Client({ name: 'image-to-gcode-deployment-check', version: '1.0.0' });
+  const transport = new StreamableHTTPClientTransport(url, {
+    fetch: async (input, init) => {
+      const response = await fetch(input, init);
+      assert.match(response.headers.get('cache-control') ?? '', /\bno-store\b/i);
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+      return response;
+    },
+  });
+  try {
+    await client.connect(transport, { timeout: timeoutMs });
+    const { tools } = await client.listTools(undefined, { timeout: timeoutMs });
+    const tool = tools.find(({ name }) => name === toolName);
+    assert.ok(tool, `Missing tool ${toolName}`);
+    assert.equal(tool.annotations?.readOnlyHint, true);
+    assert.equal(tool.annotations?.destructiveHint, false);
+    assert.equal(tool.annotations?.openWorldHint, false);
+    assert.equal(tool._meta?.ui?.resourceUri, resourceUri);
+
+    const { resources } = await client.listResources(undefined, { timeout: timeoutMs });
+    assert.ok(resources.some(({ uri }) => uri === resourceUri), `Missing resource ${resourceUri}`);
+    const { contents } = await client.readResource({ uri: resourceUri }, { timeout: timeoutMs });
+    const widget = contents.find(({ uri }) => uri === resourceUri);
+    assert.ok(widget);
+    assert.equal(widget.mimeType, 'text/html;profile=mcp-app');
+    assert.ok(/<html[\s>]/i.test(widget.text ?? ''), 'The workspace resource must contain an HTML document.');
+    assert.ok(/<script[\s>]/i.test(widget.text ?? ''), 'The workspace resource must include its application script.');
+
+    const settings = { paper: 'a4', widthMm: 100 };
+    const result = await client.callTool(
+      { name: toolName, arguments: { settings } }, undefined, { timeout: timeoutMs },
+    );
+    assert.equal(result.isError ?? false, false);
+    assert.deepEqual(result.structuredContent, { status: 'workspace_requested', settings });
+
+    const invalid = await client.callTool(
+      { name: toolName, arguments: { unexpectedSmokeTestParameter: true } },
+      undefined,
+      { timeout: timeoutMs },
+    );
+    assert.equal(invalid.isError, true);
+    console.log(`${url.href} passed initialization, discovery, widget loading, and tool validation.`);
+  } finally {
+    await client.close();
+  }
+}
+
+if (args.length === 1 && args[0] === '--websites-only') {
+  await checkWebsites();
+} else if (args[0] && (args.length === 1 || (args.length === 2 && args[1] === '--check-websites'))) {
+  await checkPlugin(new URL(args[0]));
+  if (args[1] === '--check-websites') await checkWebsites();
+} else {
+  console.error('Usage: node scripts/check-deployment.mjs <mcp-url> [--check-websites] or --websites-only');
+  process.exitCode = 2;
+}

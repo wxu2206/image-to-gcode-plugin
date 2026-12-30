@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Local conversion tests</title></head>
+<body>
+<h1>Local conversion tests</h1>
+<ol id="results" aria-live="polite"></ol>
+<p id="status">Running</p>
+<script type="module">
+import { engineCases } from './engine-cases.ts';
+
+const list = document.getElementById('results');
+let failures = 0;
+for (const [name, run] of Object.entries(engineCases)) {
+  const lifetime = new AbortController();
+  const timer = setTimeout(() => lifetime.abort(new Error('Test timed out')), 15000);
+  const item = document.createElement('li');
+  const start = performance.now();
+  try {
+    await run(lifetime.signal);
+    item.textContent = `PASS – ${name} (${Math.round(performance.now() - start)} ms)`;
+  } catch (error) {
+    failures += 1;
+    item.textContent = `FAIL – ${name} – ${String(error)}`;
+  } finally {
+    clearTimeout(timer);
+    lifetime.abort();
+    list.append(item);
+  }
+}
+document.getElementById('status').textContent = `${failures} failed of ${list.children.length}`;
+</script>
+</body></html>

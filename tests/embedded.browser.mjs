@@ -27,7 +27,14 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const source = await readFile(new URL('../dist/ui/index.html', import.meta.url), 'utf8');
-  const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; worker-src blob:; img-src blob: data:">';
+  const svg = await readFile(new URL('./fixtures/drawing.svg', import.meta.url));
+  const attachmentUrl = 'https://files.oaiusercontent.com/test-attachment?signature=fixture';
+  await page.route(attachmentUrl, (route) => route.fulfill({
+    status: 200,
+    headers: { 'Content-Type': 'application/octet-stream', 'Access-Control-Allow-Origin': '*' },
+    body: svg,
+  }));
+  const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; worker-src blob:; img-src blob: data:; connect-src https://files.oaiusercontent.com">';
   const html = source.replace('<head>', `<head>${csp}`);
   await page.goto(`http://127.0.0.1:${host.address().port}/`);
   await page.evaluate((html) => {
@@ -41,6 +48,14 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
       contextUpdates,
       ready: () => initialized,
       call: (id, method, params) => send({ id, method, params }),
+      openFile: (file, settings) => send({
+        method: 'ui/notifications/tool-result',
+        params: {
+          content: [],
+          structuredContent: { status: 'workspace_requested', settings },
+          _meta: { file },
+        },
+      }),
     };
     window.addEventListener('message', ({ source, data }) => {
       if (source !== iframe.contentWindow || data?.jsonrpc !== '2.0') return;
@@ -114,5 +129,30 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
   await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) => update.widthMm === 297 && update.status === 'preview_ready'));
   const updates = await page.evaluate(() => window.mockHost.contextUpdates);
   assert.equal(JSON.stringify(updates).includes('LOCAL TEST ABC'), false);
+
+  await page.evaluate((download_url) => {
+    window.mockHost.openFile({ download_url, file_id: 'file_fixture' }, { widthMm: 120, feedMmMin: 1200, travelMmMin: 2400 });
+  }, attachmentUrl);
+  await view.getByText('chat-attachment.svg', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
+    update.sourceType === 'vector' && update.widthMm === 120 && update.feedMmMin === 1200 && update.travelMmMin === 2400 && update.status === 'preview_ready'));
+
+  await page.evaluate(() => window.mockHost.call('respeed', 'tools/call', {
+    name: 'configure_active_conversion', arguments: { widthMm: 85, feedMmMin: 900, travelMmMin: 1800 },
+  }));
+  await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
+    update.sourceType === 'vector' && update.widthMm === 85 && update.feedMmMin === 900 && update.travelMmMin === 1800 && update.status === 'preview_ready'));
+  assert.doesNotMatch(JSON.stringify(await page.evaluate(() => window.mockHost.contextUpdates)), /file_fixture|signature=fixture|chat-attachment/);
+
+  await page.evaluate(() => {
+    window.mockHost.openFile({ download_url: 'https://example.invalid/wrong-origin', file_id: 'file_invalid' }, { widthMm: 95, feedMmMin: 720 });
+  });
+  await view.getByRole('alert').filter({ hasText: 'This attachment could not be loaded from ChatGPT' }).waitFor();
+  await view.getByLabel('Source file').setInputFiles({
+    name: 'local.svg', mimeType: 'image/svg+xml', buffer: svg,
+  });
+  await view.getByText('local.svg', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
+    update.sourceType === 'vector' && update.widthMm === 95 && update.feedMmMin === 720 && update.status === 'preview_ready'));
   assert.deepEqual(errors, []);
 });

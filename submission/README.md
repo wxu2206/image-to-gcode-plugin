@@ -43,7 +43,7 @@ Public. No separate app account or reviewer credentials.
 ## Reviewer instructions
 
 1. Open Image to G-code in ChatGPT using the MCP endpoint. No sign-in to the app is required.
-2. Ask, “Open Image to G-code for a 100 mm wide SVG drawing on A4 portrait paper.” Use the widget file picker to select [the example SVG](reviewer-fixture.svg).
+2. Attach the example SVG in ChatGPT and ask, “Convert this attachment in Image to G-code at 100 mm wide and 1,200 mm/min.” Verify the widget imports the file and applies both settings. The workspace file picker is available as a fallback. [Example SVG](reviewer-fixture.svg)
 3. Check the drawing preview. Change drawing rotation and confirm that working and travel moves update. Set the work area smaller than the drawing to check export preflight.
 4. Restore a suitable work area, inspect the G-code, and try download or copy when available in the host. There is no need to run the G-code on hardware.
 5. For a text workflow, open the app from a request to plot “Hello” and check the text preview. Try a text-based PDF or DOCX using the picker.
@@ -59,4 +59,4 @@ Representative directory screenshots should show an actual ChatGPT session. Capt
 
 ## Data and limitations
 
-The server receives the structured MCP tool call. File-picker input, local editor text, conversion data, and output files stay in the active browser workspace. Text explicitly supplied as a ChatGPT tool parameter goes through ChatGPT and the Worker. Conversation attachments may be handled by ChatGPT separately. Clipboard and downloads depend on the host. Document extraction handles text and page breaks within supported formats. Scans require external OCR. Preview and export support validation and inspection for a user-operated machine.
+The server receives the structured MCP tool call, including a temporary attachment reference when ChatGPT supplies one. The widget downloads attachment bytes directly from ChatGPT file delivery origins. File-picker input, local editor text, conversion data, and output files stay in the active browser workspace. Text explicitly supplied as a ChatGPT tool parameter goes through ChatGPT and the Worker. Clipboard and downloads depend on the host. Document extraction handles text and page breaks within supported formats. Scans require external OCR. Preview and export support validation and inspection for a user-operated machine.

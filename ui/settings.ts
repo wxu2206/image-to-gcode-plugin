@@ -91,6 +91,7 @@ export function applyParameters(
     workHeight: params.workHeightMm ?? next.workHeight,
     rotationDeg: normalizeRotation(params.rotationDeg ?? next.rotationDeg),
     feed: params.feedMmMin ?? next.feed,
+    travel: params.travelMmMin ?? next.travel,
     threshold: params.threshold ?? next.threshold,
     invert: params.invert ?? next.invert,
     toolpathDetail: params.toolpathDetail ?? next.toolpathDetail,

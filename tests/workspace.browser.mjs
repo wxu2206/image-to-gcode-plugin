@@ -71,7 +71,7 @@ test('compiled workspace previews selected files and downloads reviewed G-code',
   await output.waitFor(wait);
   assert.match(await output.inputValue(), /G21/);
   const code = await output.inputValue();
-  await page.getByLabel('Orientation', { exact: true }).selectOption('landscape');
+  await page.getByLabel(/^Orientation/).selectOption('landscape');
   assert.equal(await output.inputValue(), code);
 
   const width = page.getByLabel('Width (mm)', { exact: true });

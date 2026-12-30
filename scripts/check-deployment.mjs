@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
@@ -30,6 +31,14 @@ async function checkPlugin(url) {
   assert.match(health.headers.get('cache-control') ?? '', /\bno-store\b/i);
   assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(await health.json(), { status: 'ok' });
+
+  const standalone = await fetch(new URL('/', url), { signal: AbortSignal.timeout(timeoutMs) });
+  assert.equal(standalone.status, 200);
+  const script = (await standalone.text()).match(/<script\b[^>]*>([\s\S]*?)<\/script>/i)?.[1];
+  assert.ok(script, 'The standalone workspace must include its application script.');
+  const digest = createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
+  const jsPolicy = standalone.headers.get('content-security-policy')?.split('; ').find((entry) => entry.startsWith('script-src '));
+  assert.equal(jsPolicy, `script-src 'sha256-${digest}'`);
 
   const deniedOrigin = await fetch(url, {
     method: 'OPTIONS',

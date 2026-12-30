@@ -100,5 +100,6 @@ export function applyParameters(
   if (params.placement) next = ownPaperPlacement(next, nextPaper, params.placement);
   next.offsetX = params.offsetXMm ?? next.offsetX;
   next.offsetY = params.offsetYMm ?? next.offsetY;
-  return { settings: next, profile: nextProfile, paper: nextPaper };
+  const unchanged = (Object.keys(next) as (keyof Settings)[]).every((key) => Object.is(next[key], settings[key]));
+  return { settings: unchanged ? settings : next, profile: nextProfile, paper: nextPaper };
 }

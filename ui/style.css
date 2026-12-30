@@ -15,7 +15,7 @@ button, summary { -webkit-tap-highlight-color: transparent; }
   --field: #f9fbfa;
   --surface: #e5ece9;
   --border: #cdd8d2;
-  --control-border: #a9bbb2;
+  --control-border: #79897f;
   --text: #22332b;
   --muted: #53685c;
   --accent: #08764a;
@@ -44,7 +44,7 @@ button, summary { -webkit-tap-highlight-color: transparent; }
   --field: #0e1216;
   --surface: #202832;
   --border: #29313a;
-  --control-border: #3a4655;
+  --control-border: #64798d;
   --text: #d8e0eb;
   --muted: #9baab9;
   --accent: #39d98a;
@@ -71,7 +71,7 @@ button, input:not([type="checkbox"]):not([type="range"]), textarea, select {
 button, input:not([type="checkbox"]):not([type="range"]), select { min-height: 35px; }
 input:not([type="checkbox"]):not([type="range"]), select, textarea { width: 100%; padding: 6px 8px; }
 input[type="number"], input[type="range"], progress { font-variant-numeric: tabular-nums; }
-input[type="number"]:invalid { border-color: var(--error); }
+input[type="number"]:is(:invalid, [aria-invalid="true"]) { border-color: var(--error); }
 input[type="range"] { width: 100%; margin: 2px 0; }
 textarea { resize: vertical; caret-color: var(--accent); }
 
@@ -146,9 +146,11 @@ h2 { font-size: 14px; line-height: 1.35; margin: 0; font-weight: 720; }
   display: block;
   width: 100%;
   height: 100%;
-  touch-action: none;
+  touch-action: pan-y pinch-zoom;
   cursor: grab;
 }
+.plot canvas[data-touch-pan="true"] { touch-action: none; }
+button.touch-pan { display: none; }
 .plot canvas:active { cursor: grabbing; }
 .plot canvas:focus-visible { outline-offset: -2px; }
 .preview-message {
@@ -225,8 +227,9 @@ h2 { font-size: 14px; line-height: 1.35; margin: 0; font-weight: 720; }
 .accordion[open] > summary > svg { transform: rotate(180deg); }
 .accordion-body { display: grid; gap: 9px; padding: 4px 12px 12px; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.field { display: grid; gap: 4px; font-size: 12px; font-weight: 630; min-width: 0; }
+.field { display: grid; align-content: start; gap: 4px; font-size: 12px; font-weight: 630; min-width: 0; }
 .field > :is(input, select, textarea) { font-size: 13px; font-weight: 450; }
+.field-error { color: var(--error); font-weight: 500; }
 .full-width { grid-column: 1 / -1; }
 .checkbox { display: flex; align-items: center; gap: 7px; min-height: 29px; font-size: 13px; cursor: pointer; }
 .checkbox input { flex: 0 0 auto; width: 16px; height: 16px; margin: 0; }
@@ -275,4 +278,8 @@ h2 { font-size: 14px; line-height: 1.35; margin: 0; font-weight: 720; }
   button { min-height: 44px; }
   button.icon-only { min-width: 44px; }
   .checkbox { min-height: 44px; }
+}
+
+@media (any-pointer: coarse) {
+  button.touch-pan { display: inline-flex; }
 }

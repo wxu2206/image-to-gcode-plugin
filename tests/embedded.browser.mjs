@@ -25,7 +25,9 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 930, height: 820 } });
   const errors = [];
+  const diagnostics = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (entry) => diagnostics.push(entry.text()));
   const source = await readFile(new URL('../dist/ui/index.html', import.meta.url), 'utf8');
   const svg = await readFile(new URL('./fixtures/drawing.svg', import.meta.url));
   const attachmentUrl = 'https://files.oaiusercontent.com/test-attachment?signature=fixture';
@@ -102,6 +104,22 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
   const toolNames = await page.evaluate(() => window.mockHost.responses.get('tool-list').result.tools.map((tool) => tool.name));
   assert.deepEqual(toolNames.sort(), ['configure_active_conversion', 'get_active_job_summary']);
 
+  const missingFile = 'https://files.oaiusercontent.com/missing-attachment?signature=fixture-missing';
+  let releaseDownload;
+  const downloadGate = new Promise((resolve) => { releaseDownload = resolve; });
+  t.after(releaseDownload);
+  await page.route(missingFile, async (route) => {
+    await downloadGate;
+    await route.fulfill({ status: 404, headers: { 'Access-Control-Allow-Origin': '*' } });
+  });
+  await page.evaluate((download_url) => window.mockHost.openFile({ download_url, file_id: 'file_missing' }, { widthMm: 25 }), missingFile);
+  await view.getByText('Importing replacement. Export paused.').waitFor();
+  assert.equal(await view.getByLabel('Text to plot').inputValue(), 'LOCAL TEST ABC');
+  releaseDownload();
+  await view.getByRole('alert').filter({ hasText: 'The current drawing is still loaded.' }).waitFor();
+  assert.equal(await view.getByLabel('Width (mm)', { exact: true }).inputValue(), '279.4');
+  await view.getByText('Preview ready', { exact: true }).waitFor();
+
   await page.evaluate(() => window.mockHost.call('update', 'tools/call', {
     name: 'configure_active_conversion', arguments: { paper: 'a4', rotationDeg: 0 },
   }));
@@ -144,15 +162,45 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
     update.sourceType === 'vector' && update.widthMm === 85 && update.feedMmMin === 900 && update.travelMmMin === 1800 && update.status === 'preview_ready'));
   assert.doesNotMatch(JSON.stringify(await page.evaluate(() => window.mockHost.contextUpdates)), /file_fixture|signature=fixture|chat-attachment/);
 
+  // Exercise specific limits with a declared PDF length and an SVG stream
+  // without a length header. The latter must stop before reaching the engine.
+  const oversizedUrl = 'https://files.oaiusercontent.com/oversized-attachment';
+  await view.locator('main').evaluate((_element, url) => {
+    const originalFetch = window.fetch;
+    window.fetch = (input, options) => {
+      if (String(input) === `${url}.pdf`) {
+        return Promise.resolve(new Response(new Uint8Array([1]), { headers: { 'Content-Length': String(26 * 1024 * 1024) } }));
+      }
+      if (String(input) === `${url}.svg`) {
+        const body = new ReadableStream({ start(controller) {
+          controller.enqueue(new Uint8Array(5 * 1024 * 1024));
+          controller.enqueue(new Uint8Array([1]));
+          controller.close();
+        } });
+        return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'image/svg+xml' } }));
+      }
+      return originalFetch(input, options);
+    };
+  }, oversizedUrl);
+  for (const [extension, size] of [['pdf', 25], ['svg', 5]]) {
+    await page.evaluate(({ url, extension }) => window.mockHost.openFile({
+      download_url: `${url}.${extension}`, file_id: `file_${extension}`, file_name: `fixture.${extension}`,
+    }, {}), { url: oversizedUrl, extension });
+    await view.getByRole('alert').filter({ hasText: `Choose an attachment of ${size} MB or smaller.` }).waitFor();
+    assert.equal(await view.getByText('Preview ready', { exact: true }).isVisible(), true);
+  }
+
   await page.evaluate(() => {
     window.mockHost.openFile({ download_url: 'https://example.invalid/wrong-origin', file_id: 'file_invalid' }, { widthMm: 95, feedMmMin: 720 });
   });
   await view.getByRole('alert').filter({ hasText: 'This attachment could not be loaded from ChatGPT' }).waitFor();
+  assert.equal(await view.getByLabel('Width (mm)', { exact: true }).inputValue(), '85');
   await view.getByLabel('Source file').setInputFiles({
     name: 'local.svg', mimeType: 'image/svg+xml', buffer: svg,
   });
   await view.getByText('local.svg', { exact: true }).waitFor();
   await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
     update.sourceType === 'vector' && update.widthMm === 95 && update.feedMmMin === 720 && update.status === 'preview_ready'));
+  assert.doesNotMatch(diagnostics.join('\n'), /file_fixture|signature=fixture\b|LOCAL TEST ABC/);
   assert.deepEqual(errors, []);
 });

@@ -1,4 +1,6 @@
 import { attachmentOrigins, type WorkspaceFile } from '../shared/workspace';
+import { DOCUMENT_LIMITS } from '../vendor/image-to-gcode/src/text/import';
+import { SVG_LIMITS } from '../vendor/image-to-gcode/src/vector/model';
 
 const MAX_ATTACHMENT_BYTES = 40 * 1024 * 1024;
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -11,6 +13,12 @@ const extensions = new Map([
   ['application/svg+xml', '.svg'],
   ['application/pdf', '.pdf'],
   [DOCX, '.docx'],
+]);
+
+const formatByteLimits = new Map([
+  ['.svg', SVG_LIMITS.maxFileBytes],
+  ['.docx', DOCUMENT_LIMITS.maxFileBytes],
+  ['.pdf', DOCUMENT_LIMITS.maxFileBytes],
 ]);
 
 type ChatGPTFileBridge = {
@@ -55,9 +63,16 @@ async function downloadFile(url: URL, file: WorkspaceFile, signal: AbortSignal):
     void response.body?.cancel().catch(() => undefined);
     throw new Error('The attachment download is unavailable.');
   }
-  if (Number(response.headers.get('content-length')) > MAX_ATTACHMENT_BYTES) {
+  const responseType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() ?? '';
+  const suppliedType = file.mime_type?.split(';', 1)[0].trim().toLowerCase() ?? '';
+  const name = file.file_name?.split(/[\\/]/).at(-1)?.replace(/\p{Cc}/gu, '').trim();
+  const extension = name?.match(/\.[^.]+$/)?.[0].toLowerCase() ?? '';
+  const maxBytes = Math.min(...[extension, extensions.get(suppliedType), extensions.get(responseType)]
+    .map((hint) => formatByteLimits.get(hint ?? '') ?? MAX_ATTACHMENT_BYTES));
+  const sizeError = () => new RangeError(`Choose an attachment of ${maxBytes / (1024 * 1024)} MB or smaller.`);
+  if (Number(response.headers.get('content-length')) > maxBytes) {
     void response.body.cancel().catch(() => undefined);
-    throw new RangeError('Choose an attachment smaller than 40 MB.');
+    throw sizeError();
   }
 
   const reader = response.body.getReader();
@@ -68,7 +83,7 @@ async function downloadFile(url: URL, file: WorkspaceFile, signal: AbortSignal):
       const chunk = await reader.read();
       if (chunk.done) break;
       size += chunk.value.byteLength;
-      if (size > MAX_ATTACHMENT_BYTES) throw new RangeError('Choose an attachment smaller than 40 MB.');
+      if (size > maxBytes) throw sizeError();
       parts.push(chunk.value);
     }
   } finally {
@@ -76,9 +91,6 @@ async function downloadFile(url: URL, file: WorkspaceFile, signal: AbortSignal):
   }
   if (!size) throw new Error('The attachment is empty.');
 
-  const responseType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() ?? '';
-  const suppliedType = file.mime_type?.trim().toLowerCase() ?? '';
-  const name = file.file_name?.split(/[\\/]/).at(-1)?.replace(/\p{Cc}/gu, '').trim();
   const mime = extensions.has(suppliedType) ? suppliedType : extensions.has(responseType) ? responseType : name ? '' : await guessType(parts);
   return new File(parts, name || `chat-attachment${extensions.get(mime) ?? ''}`, { type: mime });
 }

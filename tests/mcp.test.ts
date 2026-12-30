@@ -162,6 +162,7 @@ test("rejects malformed, compressed, and oversized MCP bodies", async () => {
   const headers = { Accept: "application/json, text/event-stream", "Content-Type": "application/json" };
   const malformed = await send({ method: "POST", headers, body: "{" });
   assert.equal(malformed.status, 400);
+  assert.equal((await malformed.json()).error.code, -32700);
 
   const compressed = await send({ method: "POST", headers: { ...headers, "Content-Encoding": "gzip" }, body: "{}" });
   assert.equal(compressed.status, 415);
@@ -172,4 +173,24 @@ test("rejects malformed, compressed, and oversized MCP bodies", async () => {
     method: "POST", headers: { ...headers, "Content-Length": "65537" }, body: "{}",
   });
   assert.equal(declaredOversize.status, 413);
+});
+
+test("accepts one MCP message per POST and rejects batches before reading the workspace asset", async () => {
+  const request = { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: WORKSPACE_URI } };
+  const headers = { Accept: "application/json, text/event-stream", "Content-Type": "application/json" };
+  let reads = 0;
+  const bindings = { ASSETS: { async fetch(request: Request) { reads++; return env.ASSETS.fetch(request); } } };
+  const post = (message: unknown) => worker.fetch(new Request(endpoint, {
+    method: "POST", headers, body: JSON.stringify(message),
+  }), bindings);
+
+  const batch = await post([request]);
+  assert.equal(batch.status, 400);
+  assert.match((await batch.json()).error.message, /one MCP message/);
+  assert.equal(reads, 0);
+
+  const single = await post(request);
+  assert.equal(single.status, 200);
+  assert.equal((await single.json()).result.contents[0].text, html);
+  assert.equal(reads, 1);
 });

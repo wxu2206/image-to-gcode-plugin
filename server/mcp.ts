@@ -24,10 +24,13 @@ const resourceMeta = {
 
 const inputSchema = z.strictObject({
   settings: workspaceSettingsSchema.optional().describe("Initial settings. Omit settings the user has not specified."),
-  text: z.string().min(1).max(8_000).optional().describe(
-    "Optional short text to plot as handwriting. Include it only when the user asks to plot that text.",
+  file: workspaceFileSchema.optional().describe(
+    "One supported attachment that the user wants to convert. Use the file reference supplied by ChatGPT; omit for text or manual selection.",
   ),
-});
+  text: z.string().min(1).max(8_000).optional().describe(
+    "Optional short text to plot as handwriting. Include it only when the user asks to plot that text and omit it when a file is supplied.",
+  ),
+}).refine(({ file, text }) => !file || text === undefined, { message: "Choose one attachment or supply text, not both." });
 const outputSchema = z.strictObject({
   status: z.literal("workspace_requested"),
   settings: workspaceSettingsSchema,
@@ -74,26 +77,30 @@ export function createMcpServer(loadWorkspaceHtml: (signal: AbortSignal) => Prom
     {
       title: "Open Image to G-code",
       description:
-        "Open Image to G-code to plot supplied text or choose a local file. " +
-        "When the user asks to use a file already in the conversation, call import_chat_file.",
+        "Open Image to G-code to plot supplied text, choose a local file, or import an attachment. " +
+        "Prefer import_chat_file for a file already in the conversation when available; older clients may pass the file here with the requested settings. " +
+        "Export requires user review in the widget.",
       inputSchema,
       outputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
       _meta: {
         ...workspaceToolMeta,
+        "openai/fileParams": ["file"],
         "openai/toolInvocation/invoking": "Opening the conversion workspace",
         "openai/toolInvocation/invoked": "Conversion workspace opened",
       },
     },
-    ({ settings, text }) => ({
+    ({ settings, text, file }) => ({
       content: [{
         type: "text",
-        text: text
+        text: file
+          ? "The workspace will try to load the selected attachment and apply the requested settings. If unavailable, choose the file in the workspace."
+          : text
           ? "Configure and preview the supplied text in the workspace."
           : "Choose a local file or enter text in the workspace to start converting.",
       }],
       structuredContent: { status: "workspace_requested" as const, settings: settings ?? {} },
-      ...(text === undefined ? {} : { _meta: { text } }),
+      ...(file ? { _meta: { file } } : text === undefined ? {} : { _meta: { text } }),
     }),
   );
 

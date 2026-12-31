@@ -49,12 +49,15 @@ test("advertises separate workspace and required-file import tools", async (t) =
     assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }]);
     assert.deepEqual(tool._meta?.ui, { resourceUri: WORKSPACE_URI, visibility: ["model"] });
   }
-  assert.equal(workspace._meta?.["openai/fileParams"], undefined);
+  assert.deepEqual(workspace._meta?.["openai/fileParams"], ["file"]);
+  assert.ok(!workspace.inputSchema.required?.includes("file"));
   assert.deepEqual(importer._meta?.["openai/fileParams"], ["file"]);
   assert.deepEqual(importer.inputSchema.required, ["file"]);
-  const file = importer.inputSchema.properties?.file as { properties?: object; required?: string[] };
-  assert.deepEqual(Object.keys(file.properties ?? {}).sort(), ["download_url", "file_id", "file_name", "mime_type"]);
-  assert.deepEqual(file.required?.sort(), ["download_url", "file_id"]);
+  for (const tool of [workspace, importer]) {
+    const file = tool.inputSchema.properties?.file as { properties?: object; required?: string[] };
+    assert.deepEqual(Object.keys(file.properties ?? {}).sort(), ["download_url", "file_id", "file_name", "mime_type"]);
+    assert.deepEqual(file.required?.sort(), ["download_url", "file_id"]);
+  }
 });
 
 test("lists and reads the widget with connections confined to attachment origins", async (t) => {
@@ -93,11 +96,13 @@ test("passes a single attachment privately with drawing dimensions and speeds", 
   const client = await connect(t);
   const file = { download_url: "https://files.oaiusercontent.com/test?signature=fixture", file_id: "file_fixture" };
   const settings = { widthMm: 100, feedMmMin: 1200, travelMmMin: 2400 };
-  const result = await client.callTool({ name: IMPORT_FILE_TOOL, arguments: { file, settings } });
-  assert.equal(result.isError, undefined);
-  assert.deepEqual(result.structuredContent, { status: "attachment_requested", settings });
-  assert.deepEqual(result._meta?.file, file);
-  assert.doesNotMatch(JSON.stringify(result.content), /file_fixture|signature/);
+  for (const [name, status] of [[WORKSPACE_TOOL, "workspace_requested"], [IMPORT_FILE_TOOL, "attachment_requested"]]) {
+    const result = await client.callTool({ name, arguments: { file, settings } });
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(result.structuredContent, { status, settings });
+    assert.deepEqual(result._meta?.file, file);
+    assert.doesNotMatch(JSON.stringify(result.content), /file_fixture|signature/);
+  }
 });
 
 test("rejects unsupported tools, invalid attachments and out-of-range settings", async (t) => {
@@ -109,6 +114,8 @@ test("rejects unsupported tools, invalid attachments and out-of-range settings",
     { settings: { widthMm: "100" } },
     { settings: { threshold: 300 } },
     { settings: { toolOn: "CUSTOM_COMMAND" } },
+    { file: { download_url: "https://example.com/input.svg" } },
+    { file: { download_url: "https://files.oaiusercontent.com/test", file_id: "file_fixture" }, text: "Hello" },
     { text: "a".repeat(8_001) },
   ]) {
     const result = await client.callTool({ name: WORKSPACE_TOOL, arguments: args });
@@ -173,6 +180,27 @@ test("rejects malformed, compressed, and oversized MCP bodies", async () => {
     method: "POST", headers: { ...headers, "Content-Length": "65537" }, body: "{}",
   });
   assert.equal(declaredOversize.status, 413);
+});
+
+test("rejects unacceptable media before parsing and enforces the limit on streamed bodies", async () => {
+  const headers = { Accept: "application/json, text/event-stream", "Content-Type": "application/json" };
+  const invalidAccept = await send({ method: "POST", headers: { ...headers, Accept: "application/json" }, body: "{}" });
+  assert.equal(invalidAccept.status, 406);
+  const invalidContentType = await send({ method: "POST", headers: { ...headers, "Content-Type": "text/plain" }, body: "{}" });
+  assert.equal(invalidContentType.status, 415);
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(32_768));
+      controller.enqueue(new Uint8Array(32_769));
+      controller.close();
+    },
+  });
+  // Node requires the duplex option for request streams. No Content-Length
+  // header is supplied, so the limit must apply to bytes actually consumed.
+  const init: RequestInit & { duplex: "half" } = { method: "POST", headers, body, duplex: "half" };
+  const streamed = await send(init);
+  assert.equal(streamed.status, 413);
+  assert.equal(streamed.headers.get("cache-control"), "no-store");
 });
 
 test("accepts one MCP message per POST and rejects batches before reading the workspace asset", async () => {

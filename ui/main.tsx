@@ -211,7 +211,7 @@ function Workspace() {
       if (status !== 'workspace_requested' && status !== 'attachment_requested') return;
       const parsed = workspaceSettingsSchema.safeParse(workspace.settings ?? {});
       if (!parsed.success) return;
-      if (status === 'attachment_requested') {
+      if (status === 'attachment_requested' || result._meta?.file !== undefined) {
         const attachment = workspaceFileSchema.safeParse(result._meta?.file);
         void importSource(async (signal) => {
           if (!attachment.success) throw new Error('ChatGPT did not provide a valid attachment. Choose the file in the workspace.');

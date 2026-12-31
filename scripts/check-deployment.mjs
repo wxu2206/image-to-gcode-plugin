@@ -3,22 +3,12 @@ import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-const websites = ['https://imagetogcode.ca/', 'https://image-to-gcode.pages.dev/'];
+import { checkWebsites } from './check-standalone.mjs';
 const resourceUri = 'ui://image-to-gcode/workspace.html';
 const toolName = 'open_workspace';
 const importToolName = 'import_chat_file';
 const args = process.argv.slice(2);
 const timeoutMs = 15000;
-
-async function checkWebsites() {
-  for (const website of websites) {
-    const response = await fetch(website, { signal: AbortSignal.timeout(timeoutMs) });
-    assert.ok(response.ok, `${website} returned ${response.status}`);
-    assert.match(response.headers.get('content-type') ?? '', /^text\/html\b/);
-    assert.match(await response.text(), /Image to G-code/i);
-    console.log(`${website} is serving the standalone application over HTTPS.`);
-  }
-}
 
 async function checkPlugin(url) {
   assert.equal(url.pathname, '/mcp');
@@ -37,8 +27,14 @@ async function checkPlugin(url) {
   const script = (await standalone.text()).match(/<script\b[^>]*>([\s\S]*?)<\/script>/i)?.[1];
   assert.ok(script, 'The standalone workspace must include its application script.');
   const digest = createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
-  const jsPolicy = standalone.headers.get('content-security-policy')?.split('; ').find((entry) => entry.startsWith('script-src '));
-  assert.equal(jsPolicy, `script-src 'sha256-${digest}'`);
+  const policy = standalone.headers.get('content-security-policy')?.split('; ') ?? [];
+  assert.ok(policy.includes(`script-src 'sha256-${digest}'`));
+  for (const directive of ["default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"]) {
+    assert.ok(policy.includes(directive), `Missing standalone CSP directive ${directive}`);
+  }
+  assert.equal(standalone.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(standalone.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(standalone.headers.get('x-frame-options'), 'DENY');
 
   const deniedOrigin = await fetch(url, {
     method: 'OPTIONS',
@@ -80,6 +76,16 @@ async function checkPlugin(url) {
     assert.deepEqual(importer._meta?.['openai/fileParams'], ['file']);
     assert.deepEqual(importer.inputSchema.required, ['file']);
     assert.equal(importer._meta?.ui?.resourceUri, resourceUri);
+    assert.deepEqual(tool._meta?.['openai/fileParams'], ['file']);
+    const fileSchema = tool.inputSchema.properties?.file;
+    assert.deepEqual(Object.keys(fileSchema?.properties ?? {}).sort(),
+      ['download_url', 'file_id', 'file_name', 'mime_type']);
+    assert.deepEqual([...(fileSchema?.required ?? [])].sort(), ['download_url', 'file_id']);
+    assert.ok(!tool.inputSchema.required?.includes('file'));
+    const importFileSchema = importer.inputSchema.properties?.file;
+    assert.deepEqual(Object.keys(importFileSchema?.properties ?? {}).sort(),
+      ['download_url', 'file_id', 'file_name', 'mime_type']);
+    assert.deepEqual([...(importFileSchema?.required ?? [])].sort(), ['download_url', 'file_id']);
 
     const { resources } = await client.listResources(undefined, { timeout: timeoutMs });
     assert.ok(resources.some(({ uri }) => uri === resourceUri), `Missing resource ${resourceUri}`);
@@ -97,13 +103,30 @@ async function checkPlugin(url) {
     assert.equal(result.isError ?? false, false);
     assert.deepEqual(result.structuredContent, { status: 'workspace_requested', settings });
 
-    const file = { file_id: 'file_smoke_test', download_url: 'https://files.oaiusercontent.com/smoke-test' };
+    // Synthetic metadata only: the stateless MCP server must not retrieve the
+    // URL. Actual file retrieval/conversion is exercised by the widget tests.
+    const file = {
+      download_url: 'https://files.oaiusercontent.com/deployment-check?signature=fixture',
+      file_id: 'file_deployment_fixture',
+    };
+    const attachmentSettings = { widthMm: 100, feedMmMin: 1200, travelMmMin: 2400 };
+    const attachmentResult = await client.callTool(
+      { name: toolName, arguments: { file, settings: attachmentSettings } },
+      undefined, { timeout: timeoutMs },
+    );
+    assert.equal(attachmentResult.isError ?? false, false);
+    assert.deepEqual(attachmentResult.structuredContent,
+      { status: 'workspace_requested', settings: attachmentSettings });
+    assert.deepEqual(attachmentResult._meta?.file, file);
+    assert.doesNotMatch(JSON.stringify(attachmentResult.content), /file_deployment_fixture|signature=fixture/);
+
     const imported = await client.callTool(
-      { name: importToolName, arguments: { file, settings } }, undefined, { timeout: timeoutMs },
+      { name: importToolName, arguments: { file, settings: attachmentSettings } }, undefined, { timeout: timeoutMs },
     );
     assert.equal(imported.isError ?? false, false);
-    assert.deepEqual(imported.structuredContent, { status: 'attachment_requested', settings });
+    assert.deepEqual(imported.structuredContent, { status: 'attachment_requested', settings: attachmentSettings });
     assert.deepEqual(imported._meta?.file, file);
+    assert.doesNotMatch(JSON.stringify(imported.content), /file_deployment_fixture|signature=fixture/);
 
     const invalid = await client.callTool(
       { name: toolName, arguments: { unexpectedSmokeTestParameter: true } },
@@ -111,7 +134,7 @@ async function checkPlugin(url) {
       { timeout: timeoutMs },
     );
     assert.equal(invalid.isError, true);
-    console.log(`${url.href} passed initialization, discovery, widget loading, and tool validation.`);
+    console.log(`${url.href} passed initialization, discovery, widget loading, attachment metadata, and tool validation.`);
   } finally {
     await client.close();
   }

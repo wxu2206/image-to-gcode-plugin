@@ -1,6 +1,6 @@
 # ChatGPT workspace
 
-`import_chat_file` requires a file reference from ChatGPT and accepts initial dimensions, placement, and drawing or travel speeds. Use it for an attachment or a ChatGPT-generated image that the host exposes as a file. `open_workspace` handles text and manual file selection. Settings use millimetres, degrees, and millimetres per minute. The Worker returns the validated settings, an MCP Apps resource reference, and any attachment reference in private widget metadata. Generation and export happen in the widget. The server has no job store and does not download attachment bytes.
+`import_chat_file` requires a file reference from ChatGPT and accepts initial dimensions, placement, and drawing or travel speeds. Use it for an attachment or a ChatGPT-generated image that the host exposes as a file. `open_workspace` handles text and manual file selection and also accepts an optional file reference for compatibility with existing clients. Use only one attachment or text, not both. Settings use millimetres, degrees, and millimetres per minute. The Worker returns the validated settings, an MCP Apps resource reference, and any attachment reference in private widget metadata. Generation and export happen in the widget. The server has no job store and does not download attachment bytes.
 
 The Worker uses stateless Streamable HTTP at `/mcp`. It serves the built workspace from `ui://image-to-gcode/workspace.html`. The widget uses the MCP Apps host bridge to receive tool results and host context. The standalone Vite preview runs the same workspace without a ChatGPT host.
 
@@ -41,7 +41,7 @@ Refresh the app's tool list after deploying an update and confirm **Import a Cha
 
 The developer settings and real ChatGPT tests are separate from local browser and MCP checks. Keep a record of the ChatGPT account and client used, including any missing host capabilities.
 
-The server tool accepts one attachment using ChatGPT's file parameter API. Hosts that support widget tools can also update the active workspace and read its confirmed dimensions and speeds. Manual controls are always available, and reopening the widget may require reselecting the source. [ChatGPT file input reference](https://developers.openai.com/plugins/reference)
+Both server tools can accept one attachment using ChatGPT's file parameter API; prefer the dedicated import tool when offered by the host. Hosts that support widget tools can also update the active workspace and read its confirmed dimensions and speeds. Manual controls are always available, and reopening the widget may require reselecting the source. [ChatGPT file input reference](https://developers.openai.com/plugins/reference)
 
 ## Shared engine
 

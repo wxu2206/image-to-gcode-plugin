@@ -50,11 +50,11 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
       contextUpdates,
       ready: () => initialized,
       call: (id, method, params) => send({ id, method, params }),
-      openFile: (file, settings) => send({
+      openFile: (file, settings, status = 'attachment_requested') => send({
         method: 'ui/notifications/tool-result',
         params: {
           content: [],
-          structuredContent: { status: 'attachment_requested', settings },
+          structuredContent: { status, settings },
           _meta: { file },
         },
       }),
@@ -155,12 +155,20 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
   await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
     update.sourceType === 'vector' && update.widthMm === 120 && update.feedMmMin === 1200 && update.travelMmMin === 2400 && update.status === 'preview_ready'));
 
+  // Existing hosts can keep using open_workspace with private file metadata.
+  await page.evaluate((download_url) => window.mockHost.openFile(
+    { download_url, file_id: 'file_legacy', file_name: 'legacy.svg' },
+    { widthMm: 110, feedMmMin: 1000, travelMmMin: 2000 }, 'workspace_requested'), attachmentUrl);
+  await view.getByText('legacy.svg', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
+    update.sourceType === 'vector' && update.widthMm === 110 && update.feedMmMin === 1000 && update.travelMmMin === 2000 && update.status === 'preview_ready'));
+
   await page.evaluate(() => window.mockHost.call('respeed', 'tools/call', {
     name: 'configure_active_conversion', arguments: { widthMm: 85, feedMmMin: 900, travelMmMin: 1800 },
   }));
   await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
     update.sourceType === 'vector' && update.widthMm === 85 && update.feedMmMin === 900 && update.travelMmMin === 1800 && update.status === 'preview_ready'));
-  assert.doesNotMatch(JSON.stringify(await page.evaluate(() => window.mockHost.contextUpdates)), /file_fixture|signature=fixture|chat-attachment/);
+  assert.doesNotMatch(JSON.stringify(await page.evaluate(() => window.mockHost.contextUpdates)), /file_fixture|file_legacy|signature=fixture|chat-attachment|legacy.svg/);
 
   // Exercise specific limits with a declared PDF length and an SVG stream
   // without a length header. The latter must stop before reaching the engine.
@@ -201,6 +209,6 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
   await view.getByText('local.svg', { exact: true }).waitFor();
   await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
     update.sourceType === 'vector' && update.widthMm === 95 && update.feedMmMin === 720 && update.status === 'preview_ready'));
-  assert.doesNotMatch(diagnostics.join('\n'), /file_fixture|signature=fixture\b|LOCAL TEST ABC/);
+  assert.doesNotMatch(diagnostics.join('\n'), /file_fixture|file_legacy|signature=fixture\b|LOCAL TEST ABC/);
   assert.deepEqual(errors, []);
 });

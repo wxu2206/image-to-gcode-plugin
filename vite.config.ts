@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { viteSingleFile } from 'vite-plugin-singlefile';
+import { inlineWorkspaceScript } from './scripts/inline-script.ts';
 
 export default defineConfig({
   plugins: [
@@ -26,10 +27,8 @@ export default defineConfig({
         handler(_options, bundle) {
           // Read the final HTML after viteSingleFile has embedded the script.
           const html = bundle['index.html'];
-          const scripts = html?.type === 'asset' && typeof html.source === 'string'
-            ? [...html.source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)] : [];
-          if (scripts.length !== 1 || !scripts[0][1]) this.error('Expected one inline workspace script for the standalone CSP.');
-          const script = scripts[0][1].replace(/\r\n?/g, '\n');
+          if (html?.type !== 'asset' || typeof html.source !== 'string') this.error('Expected built workspace HTML.');
+          const script = inlineWorkspaceScript(html.source);
           const hash = createHash('sha256').update(script).digest('base64');
           const policy = `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; worker-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
           this.emitFile({

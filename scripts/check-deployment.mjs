@@ -4,6 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import { checkWebsites } from './check-standalone.mjs';
+import { inlineWorkspaceScript } from './inline-script.ts';
 const resourceUri = 'ui://image-to-gcode/workspace.html';
 const toolName = 'open_workspace';
 const importToolName = 'import_chat_file';
@@ -24,9 +25,8 @@ async function checkPlugin(url) {
 
   const standalone = await fetch(new URL('/', url), { signal: AbortSignal.timeout(timeoutMs) });
   assert.equal(standalone.status, 200);
-  const script = (await standalone.text()).match(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/i)?.[1];
-  assert.ok(script, 'The standalone workspace must include its application script.');
-  const digest = createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
+  const script = inlineWorkspaceScript(await standalone.text());
+  const digest = createHash('sha256').update(script).digest('base64');
   const policy = standalone.headers.get('content-security-policy')?.split('; ') ?? [];
   assert.ok(policy.includes(`script-src 'sha256-${digest}'`));
   for (const directive of ["default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"]) {

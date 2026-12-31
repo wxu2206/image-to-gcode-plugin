@@ -2,21 +2,11 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-const websites = ['https://imagetogcode.ca/', 'https://image-to-gcode.pages.dev/'];
+import { checkWebsites } from './check-standalone.mjs';
 const resourceUri = 'ui://image-to-gcode/workspace.html';
 const toolName = 'open_workspace';
 const args = process.argv.slice(2);
 const timeoutMs = 15000;
-
-async function checkWebsites() {
-  for (const website of websites) {
-    const response = await fetch(website, { signal: AbortSignal.timeout(timeoutMs) });
-    assert.ok(response.ok, `${website} returned ${response.status}`);
-    assert.match(response.headers.get('content-type') ?? '', /^text\/html\b/);
-    assert.match(await response.text(), /Image to G-code/i);
-    console.log(`${website} is serving the standalone application over HTTPS.`);
-  }
-}
 
 async function checkPlugin(url) {
   assert.equal(url.pathname, '/mcp');
@@ -65,6 +55,11 @@ async function checkPlugin(url) {
     assert.equal(tool.annotations?.destructiveHint, false);
     assert.equal(tool.annotations?.openWorldHint, false);
     assert.equal(tool._meta?.ui?.resourceUri, resourceUri);
+    assert.deepEqual(tool._meta?.['openai/fileParams'], ['file']);
+    const fileSchema = tool.inputSchema.properties?.file;
+    assert.deepEqual(Object.keys(fileSchema?.properties ?? {}).sort(),
+      ['download_url', 'file_id', 'file_name', 'mime_type']);
+    assert.deepEqual([...(fileSchema?.required ?? [])].sort(), ['download_url', 'file_id']);
 
     const { resources } = await client.listResources(undefined, { timeout: timeoutMs });
     assert.ok(resources.some(({ uri }) => uri === resourceUri), `Missing resource ${resourceUri}`);
@@ -82,13 +77,30 @@ async function checkPlugin(url) {
     assert.equal(result.isError ?? false, false);
     assert.deepEqual(result.structuredContent, { status: 'workspace_requested', settings });
 
+    // Synthetic metadata only: the stateless MCP server must not retrieve the
+    // URL. Actual file retrieval/conversion is exercised by the widget tests.
+    const file = {
+      download_url: 'https://files.oaiusercontent.com/deployment-check?signature=fixture',
+      file_id: 'file_deployment_fixture',
+    };
+    const attachmentSettings = { widthMm: 100, feedMmMin: 1200, travelMmMin: 2400 };
+    const attachmentResult = await client.callTool(
+      { name: toolName, arguments: { file, settings: attachmentSettings } },
+      undefined, { timeout: timeoutMs },
+    );
+    assert.equal(attachmentResult.isError ?? false, false);
+    assert.deepEqual(attachmentResult.structuredContent,
+      { status: 'workspace_requested', settings: attachmentSettings });
+    assert.deepEqual(attachmentResult._meta?.file, file);
+    assert.doesNotMatch(JSON.stringify(attachmentResult.content), /file_deployment_fixture|signature=fixture/);
+
     const invalid = await client.callTool(
       { name: toolName, arguments: { unexpectedSmokeTestParameter: true } },
       undefined,
       { timeout: timeoutMs },
     );
     assert.equal(invalid.isError, true);
-    console.log(`${url.href} passed initialization, discovery, widget loading, and tool validation.`);
+    console.log(`${url.href} passed initialization, discovery, widget loading, attachment metadata, and tool validation.`);
   } finally {
     await client.close();
   }

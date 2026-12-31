@@ -29,3 +29,7 @@ See the [Cloudflare deployment guide](docs/cloudflare-deployment.md), [ChatGPT t
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the project workflow and [SECURITY.md](SECURITY.md) for private vulnerability reporting. The code and bundled stroke fonts retain their original MIT notices.
+
+## Optional Sentry error reporting
+
+The optional Cloudflare Worker integration reports only sanitized unexpected backend exceptions. Set the Worker binding `SENTRY_DSN` to the public DSN for the Image-to-Gcode Plugin project only when approving a monitored deployment. Without this binding, the Worker takes the existing uninstrumented path. Request bodies, MCP attachment references, user text, headers, cookies, local paths, session recordings, logs, metrics and traces are not collected. Widget/browser telemetry is intentionally not included, so its attachment-only network policy remains unchanged. No source maps are uploaded. Verify an approved staging exception and inspect its resulting event before rollout.

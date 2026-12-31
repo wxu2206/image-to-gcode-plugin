@@ -2,7 +2,8 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { createMcpServer } from "./mcp.ts";
 
-interface Env {
+export interface Env {
+  SENTRY_DSN?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
@@ -32,7 +33,7 @@ function rpcError(status: number, message: string, headers?: HeadersInit): Respo
   }, { status, headers });
 }
 
-async function serveMcp(request: Request, url: URL, env: Env): Promise<Response> {
+async function serveMcp(request: Request, url: URL, env: Env, reportError: (error: unknown) => void): Promise<Response> {
   const origin = request.headers.get("Origin");
   if (origin !== null && origin !== url.origin && !CHATGPT_ORIGINS.has(origin)) {
     return secureResponse(rpcError(403, "Origin is not permitted."));
@@ -63,32 +64,39 @@ async function serveMcp(request: Request, url: URL, env: Env): Promise<Response>
     const asset = await env.ASSETS.fetch(new Request(new URL("/index.html", url), { signal }));
     if (!asset.ok) throw new Error("Workspace asset unavailable.");
     return asset.text();
-  });
+  }, reportError);
 
   try {
     await server.connect(transport);
     return respond(await transport.handleRequest(request));
-  } catch {
+  } catch (error) {
+    reportError(error);
     return respond(rpcError(500, "The MCP request could not be completed."));
   } finally {
     await server.close();
   }
 }
 
-export default {
-  fetch(request: Request, env: Env): Response | Promise<Response> {
-    const url = new URL(request.url);
-    if (url.pathname === "/mcp") return serveMcp(request, url, env);
-    if (url.pathname === "/health") {
-      if (request.method === "GET") return secureResponse(Response.json({ status: "ok" }));
-      if (request.method === "HEAD") {
-        return secureResponse(new Response(null, { headers: { "Content-Type": "application/json" } }));
+export function createWorker(reportError: (error: unknown) => void = () => {}) {
+  return {
+    fetch(request: Request, env: Env, ctx?: unknown): Response | Promise<Response> {
+      // The instrumented entrypoint forwards Cloudflare’s execution context.
+      void ctx;
+      const url = new URL(request.url);
+      if (url.pathname === "/mcp") return serveMcp(request, url, env, reportError);
+      if (url.pathname === "/health") {
+        if (request.method === "GET") return secureResponse(Response.json({ status: "ok" }));
+        if (request.method === "HEAD") {
+          return secureResponse(new Response(null, { headers: { "Content-Type": "application/json" } }));
+        }
+        return secureResponse(new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } }));
       }
-      return secureResponse(new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } }));
-    }
-    if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
-      return env.ASSETS.fetch(new Request(new URL("/index.html", url), { method: request.method }));
-    }
-    return secureResponse(new Response(null, { status: 404 }));
-  },
-};
+      if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
+        return env.ASSETS.fetch(new Request(new URL("/index.html", url), { method: request.method }));
+      }
+      return secureResponse(new Response(null, { status: 404 }));
+    },
+  };
+}
+
+export default createWorker();

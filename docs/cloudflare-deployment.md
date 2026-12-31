@@ -28,15 +28,18 @@ npm run deploy
 
 The manual production workflow runs from `main` after review. Configure GitHub's `production` environment with the `CLOUDFLARE_ACCOUNT_ID` variable and the `CLOUDFLARE_API_TOKEN` secret if repository-managed deployments are desired. Use Cloudflare's Edit Cloudflare Workers template scoped to the intended account and zone. Store the token only in GitHub's environment secret or use an already authorized Wrangler session for a local deployment. Verify the hostname first, then enter it when dispatching the workflow. No separate Pages or Cloudflare Git deployment workflow is required. [Cloudflare's GitHub Actions guidance](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)
 
+The workflow has two independent jobs. The production Worker job builds, tests, uploads and strictly verifies its actual MCP and health endpoints. The standalone job checks both separately deployed public website URLs without production credentials. A standalone HTTP 403 or challenge remains a visible failed job; it does not invalidate or prevent the separately verified Worker deployment. The overall workflow may be red when the standalone check fails, so inspect each job and the Cloudflare deployment/version readback before reporting success. A failure of the Worker verification itself always fails the deployment job. Do not turn off Cloudflare protection or suppress failed checks to obtain a green run.
+
 ## Verify and diagnose
 
 ~~~bash
-node scripts/check-deployment.mjs https://mcp.imagetogcode.ca/mcp --check-websites
+node scripts/check-deployment.mjs https://mcp.imagetogcode.ca/mcp
+node scripts/check-standalone.mjs
 ~~~
 
-Check public DNS and TLS once the Custom Domain activation completes. The smoke check uses HTTPS certificate validation, verifies the health response, and exercises MCP initialization, discovery, widget retrieval, and a valid and invalid call. It also verifies the standalone and Pages URLs when requested. A normal browser GET to `/mcp` is not a protocol verification.
+Check public DNS and TLS once the Custom Domain activation completes. The smoke check uses HTTPS certificate validation, verifies the health response, and exercises MCP initialization, discovery, widget retrieval, attachment schema and synthetic private file metadata, and valid and invalid calls. The separately runnable standalone check verifies both site URLs, reports each result, and fails if either cannot be verified. The attachment metadata check does not perform a real ChatGPT upload or conversion; the browser harness tests that import path with a fixture. A normal browser GET to `/mcp` is not a protocol verification.
 
-For HTTP 403 or unexpected HTML, inspect proxy and Cloudflare events to identify the source. Check whether a managed challenge applies to requests to `mcp.imagetogcode.ca/mcp`. If an exception is needed, scope it to the hostname, endpoint, and triggering rule. Keep other zone rules intact. For a blank workspace, check resource retrieval, widget CSP and the ChatGPT client console, then use the local Vite preview to isolate a build problem from a host restriction. Follow the [ChatGPT checklist](chatgpt-plugin.md) after a public deployment passes.
+For HTTP 403 or unexpected HTML, inspect proxy and Cloudflare events to identify the source. Check whether a managed challenge applies to requests to `mcp.imagetogcode.ca/mcp`. Use the Cloudflare event record to establish the reason before proposing any protection changes. Do not weaken security or bypass a challenge; report unverified endpoints and review them through an authorized, normal browser or deployment dashboard. For a blank workspace, check resource retrieval, widget CSP and the ChatGPT client console, then use the local Vite preview to isolate a build problem from a host restriction. Follow the [ChatGPT checklist](chatgpt-plugin.md) after a public deployment passes.
 
 ## Limits and cost
 

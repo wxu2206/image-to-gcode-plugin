@@ -27,7 +27,7 @@ export default defineConfig({
           // Read the final HTML after viteSingleFile has embedded the script.
           const html = bundle['index.html'];
           const scripts = html?.type === 'asset' && typeof html.source === 'string'
-            ? [...html.source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)] : [];
+            ? [...html.source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)] : [];
           if (scripts.length !== 1 || !scripts[0][1]) this.error('Expected one inline workspace script for the standalone CSP.');
           const script = scripts[0][1].replace(/\r\n?/g, '\n');
           const hash = createHash('sha256').update(script).digest('base64');

@@ -24,7 +24,7 @@ async function checkPlugin(url) {
 
   const standalone = await fetch(new URL('/', url), { signal: AbortSignal.timeout(timeoutMs) });
   assert.equal(standalone.status, 200);
-  const script = (await standalone.text()).match(/<script\b[^>]*>([\s\S]*?)<\/script>/i)?.[1];
+  const script = (await standalone.text()).match(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/i)?.[1];
   assert.ok(script, 'The standalone workspace must include its application script.');
   const digest = createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
   const policy = standalone.headers.get('content-security-policy')?.split('; ') ?? [];

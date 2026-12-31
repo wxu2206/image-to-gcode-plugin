@@ -15,6 +15,8 @@ const extensions = new Map([
   [DOCX, '.docx'],
 ]);
 
+const supportedExtensions = new Set([...extensions.values(), '.jpeg']);
+
 const formatByteLimits = new Map([
   ['.svg', SVG_LIMITS.maxFileBytes],
   ['.docx', DOCUMENT_LIMITS.maxFileBytes],
@@ -91,8 +93,13 @@ async function downloadFile(url: URL, file: WorkspaceFile, signal: AbortSignal):
   }
   if (!size) throw new Error('The attachment is empty.');
 
-  const mime = extensions.has(suppliedType) ? suppliedType : extensions.has(responseType) ? responseType : name ? '' : await guessType(parts);
-  return new File(parts, name || `chat-attachment${extensions.get(mime) ?? ''}`, { type: mime });
+  const mime = extensions.has(suppliedType) ? suppliedType
+    : extensions.has(responseType) ? responseType
+      : supportedExtensions.has(extension) ? '' : await guessType(parts);
+  const detectedLimit = formatByteLimits.get(extensions.get(mime) ?? '') ?? MAX_ATTACHMENT_BYTES;
+  if (size > detectedLimit) throw new RangeError(`Choose an attachment of ${detectedLimit / (1024 * 1024)} MB or smaller.`);
+  const resolvedName = name || `chat-attachment${extensions.get(mime) ?? ''}`;
+  return new File(parts, resolvedName, { type: mime });
 }
 
 export async function readAttachment(file: WorkspaceFile, signal: AbortSignal): Promise<File> {

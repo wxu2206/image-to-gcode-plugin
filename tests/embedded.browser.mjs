@@ -155,6 +155,15 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
   await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
     update.sourceType === 'vector' && update.widthMm === 120 && update.feedMmMin === 1200 && update.travelMmMin === 2400 && update.status === 'preview_ready'));
 
+  // A generic response and extensionless metadata must still be recognized
+  // by signature without replacing the account holder's original filename.
+  await page.evaluate((download_url) => window.mockHost.openFile(
+    { download_url, file_id: 'file_extensionless', file_name: 'drawing' },
+    { widthMm: 115, feedMmMin: 1050, travelMmMin: 2100 }), attachmentUrl);
+  await view.getByText('drawing', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
+    update.sourceType === 'vector' && update.widthMm === 115 && update.feedMmMin === 1050 && update.travelMmMin === 2100 && update.status === 'preview_ready'));
+
   // Existing hosts can keep using open_workspace with private file metadata.
   await page.evaluate((download_url) => window.mockHost.openFile(
     { download_url, file_id: 'file_legacy', file_name: 'legacy.svg' },
@@ -168,7 +177,7 @@ test('sandboxed MCP widget accepts launch parameters and active-view tool calls'
   }));
   await page.waitForFunction(() => window.mockHost.contextUpdates.some((update) =>
     update.sourceType === 'vector' && update.widthMm === 85 && update.feedMmMin === 900 && update.travelMmMin === 1800 && update.status === 'preview_ready'));
-  assert.doesNotMatch(JSON.stringify(await page.evaluate(() => window.mockHost.contextUpdates)), /file_fixture|file_legacy|signature=fixture|chat-attachment|legacy.svg/);
+  assert.doesNotMatch(JSON.stringify(await page.evaluate(() => window.mockHost.contextUpdates)), /file_fixture|file_legacy|file_extensionless|signature=fixture|chat-attachment|legacy.svg/);
 
   // Exercise specific limits with a declared PDF length and an SVG stream
   // without a length header. The latter must stop before reaching the engine.

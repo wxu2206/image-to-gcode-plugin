@@ -1,4 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { readRequestBody, requestBodyTooLargeMessage } from "@modelcontextprotocol/sdk/server/requestBody.js";
+import { isJsonContentType } from "@modelcontextprotocol/sdk/shared/mediaType.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { createMcpServer } from "./mcp.ts";
 
@@ -24,11 +26,11 @@ function secureResponse(response: Response, origin?: string): Response {
   return new Response(response.body, { status: response.status, headers });
 }
 
-function rpcError(status: number, message: string, headers?: HeadersInit): Response {
+function rpcError(status: number, message: string, headers?: HeadersInit, code: number = ErrorCode.InvalidRequest): Response {
   return Response.json({
     jsonrpc: "2.0",
     id: null,
-    error: { code: status === 500 ? ErrorCode.InternalError : ErrorCode.InvalidRequest, message },
+    error: { code, message },
   }, { status, headers });
 }
 
@@ -54,6 +56,23 @@ async function serveMcp(request: Request, url: URL, env: Env): Promise<Response>
   if (!["", "identity"].includes(request.headers.get("Content-Encoding")?.trim().toLowerCase() ?? "")) {
     return respond(rpcError(415, "Compressed MCP request bodies are not supported."));
   }
+  const accept = request.headers.get("Accept");
+  if (!accept?.includes("application/json") || !accept.includes("text/event-stream")) {
+    return respond(rpcError(406, "Client must accept both application/json and text/event-stream.", undefined, -32000));
+  }
+  if (!isJsonContentType(request.headers.get("Content-Type"))) {
+    return respond(rpcError(415, "Content-Type must be application/json.", undefined, -32000));
+  }
+
+  let parsedBody: unknown;
+  try {
+    const body = await readRequestBody(request, MAX_MCP_REQUEST_BYTES);
+    if (body.tooLarge) return respond(rpcError(413, requestBodyTooLargeMessage(MAX_MCP_REQUEST_BYTES), undefined, -32000));
+    parsedBody = JSON.parse(body.text);
+  } catch {
+    return respond(rpcError(400, "Parse error: Invalid JSON", undefined, ErrorCode.ParseError));
+  }
+  if (Array.isArray(parsedBody)) return respond(rpcError(400, "Send one MCP message per request."));
 
   const transport = new WebStandardStreamableHTTPServerTransport({
     enableJsonResponse: true,
@@ -67,9 +86,9 @@ async function serveMcp(request: Request, url: URL, env: Env): Promise<Response>
 
   try {
     await server.connect(transport);
-    return respond(await transport.handleRequest(request));
+    return respond(await transport.handleRequest(request, { parsedBody }));
   } catch {
-    return respond(rpcError(500, "The MCP request could not be completed."));
+    return respond(rpcError(500, "The MCP request could not be completed.", undefined, ErrorCode.InternalError));
   } finally {
     await server.close();
   }

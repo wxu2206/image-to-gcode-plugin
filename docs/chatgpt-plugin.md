@@ -1,6 +1,6 @@
 # ChatGPT workspace
 
-`open_workspace` opens the Image to G-code widget and accepts a ChatGPT attachment reference together with initial dimensions, placement, and drawing or travel speeds. Settings use millimetres, degrees, and millimetres per minute. The Worker returns the validated settings, an MCP Apps resource reference, and any attachment reference in private widget metadata. Generation and export happen in the widget. The server has no job store and does not download attachment bytes.
+`import_chat_file` requires a file reference from ChatGPT and accepts initial dimensions, placement, and drawing or travel speeds. Use it for an attachment or a ChatGPT-generated image that the host exposes as a file. `open_workspace` handles text and manual file selection and also accepts an optional file reference for compatibility with existing clients. Use only one attachment or text, not both. Settings use millimetres, degrees, and millimetres per minute. The Worker returns the validated settings, an MCP Apps resource reference, and any attachment reference in private widget metadata. Generation and export happen in the widget. The server has no job store and does not download attachment bytes.
 
 The Worker uses stateless Streamable HTTP at `/mcp`. It serves the built workspace from `ui://image-to-gcode/workspace.html`. The widget uses the MCP Apps host bridge to receive tool results and host context. The standalone Vite preview runs the same workspace without a ChatGPT host.
 
@@ -31,6 +31,8 @@ Build the widget, then run the browser regression suite with `npm run test:brows
 
 Once [the Worker deploys and passes its checks](cloudflare-deployment.md), enable developer mode in an authorized ChatGPT account and create an app pointing to `https://mcp.imagetogcode.ca/mcp`. The Worker is public and does not require app credentials. Follow OpenAI's current connection instructions if the settings labels differ or app creation requires workspace permission. [Connect to ChatGPT](https://developers.openai.com/plugins/deploy/connect-chatgpt)
 
+Refresh the app's tool list after deploying an update and confirm **Import a ChatGPT file** is listed.
+
 1. Start a chat with the app enabled and attach a small PNG or SVG. Ask, “Convert this attachment in Image to G-code. Make it 100 mm wide, draw at 1,200 mm/min, and set travel to 2,400 mm/min.”
 2. Confirm that the widget opens the attachment, applies the settings, and generates a preview. If ChatGPT cannot supply a supported download, use the workspace file picker. The requested settings apply to that file too.
 3. Ask to make the drawing 80 mm wide and change the drawing speed to 900 mm/min. On hosts that support active-widget tools, verify that the new settings apply to the same source. Check the preview, estimated time, and work-area warnings.
@@ -39,7 +41,7 @@ Once [the Worker deploys and passes its checks](cloudflare-deployment.md), enabl
 
 The developer settings and real ChatGPT tests are separate from local browser and MCP checks. Keep a record of the ChatGPT account and client used, including any missing host capabilities.
 
-The server tool accepts one attachment using ChatGPT's file parameter API. Hosts that support widget tools can also update the active workspace and read its confirmed dimensions and speeds. Manual controls are always available, and reopening the widget may require reselecting the source. [ChatGPT file input reference](https://developers.openai.com/plugins/reference)
+Both server tools can accept one attachment using ChatGPT's file parameter API; prefer the dedicated import tool when offered by the host. Hosts that support widget tools can also update the active workspace and read its confirmed dimensions and speeds. Manual controls are always available, and reopening the widget may require reselecting the source. [ChatGPT file input reference](https://developers.openai.com/plugins/reference)
 
 ## Shared engine
 

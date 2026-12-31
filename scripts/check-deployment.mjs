@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import { checkWebsites } from './check-standalone.mjs';
+import { inlineWorkspaceScript } from './inline-script.ts';
 const resourceUri = 'ui://image-to-gcode/workspace.html';
 const toolName = 'open_workspace';
+const importToolName = 'import_chat_file';
 const args = process.argv.slice(2);
 const timeoutMs = 15000;
 
@@ -19,6 +22,19 @@ async function checkPlugin(url) {
   assert.match(health.headers.get('cache-control') ?? '', /\bno-store\b/i);
   assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(await health.json(), { status: 'ok' });
+
+  const standalone = await fetch(new URL('/', url), { signal: AbortSignal.timeout(timeoutMs) });
+  assert.equal(standalone.status, 200);
+  const script = inlineWorkspaceScript(await standalone.text());
+  const digest = createHash('sha256').update(script).digest('base64');
+  const policy = standalone.headers.get('content-security-policy')?.split('; ') ?? [];
+  assert.ok(policy.includes(`script-src 'sha256-${digest}'`));
+  for (const directive of ["default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"]) {
+    assert.ok(policy.includes(directive), `Missing standalone CSP directive ${directive}`);
+  }
+  assert.equal(standalone.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(standalone.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(standalone.headers.get('x-frame-options'), 'DENY');
 
   const deniedOrigin = await fetch(url, {
     method: 'OPTIONS',
@@ -55,11 +71,21 @@ async function checkPlugin(url) {
     assert.equal(tool.annotations?.destructiveHint, false);
     assert.equal(tool.annotations?.openWorldHint, false);
     assert.equal(tool._meta?.ui?.resourceUri, resourceUri);
+    const importer = tools.find(({ name }) => name === importToolName);
+    assert.ok(importer, `Missing tool ${importToolName}`);
+    assert.deepEqual(importer._meta?.['openai/fileParams'], ['file']);
+    assert.deepEqual(importer.inputSchema.required, ['file']);
+    assert.equal(importer._meta?.ui?.resourceUri, resourceUri);
     assert.deepEqual(tool._meta?.['openai/fileParams'], ['file']);
     const fileSchema = tool.inputSchema.properties?.file;
     assert.deepEqual(Object.keys(fileSchema?.properties ?? {}).sort(),
       ['download_url', 'file_id', 'file_name', 'mime_type']);
     assert.deepEqual([...(fileSchema?.required ?? [])].sort(), ['download_url', 'file_id']);
+    assert.ok(!tool.inputSchema.required?.includes('file'));
+    const importFileSchema = importer.inputSchema.properties?.file;
+    assert.deepEqual(Object.keys(importFileSchema?.properties ?? {}).sort(),
+      ['download_url', 'file_id', 'file_name', 'mime_type']);
+    assert.deepEqual([...(importFileSchema?.required ?? [])].sort(), ['download_url', 'file_id']);
 
     const { resources } = await client.listResources(undefined, { timeout: timeoutMs });
     assert.ok(resources.some(({ uri }) => uri === resourceUri), `Missing resource ${resourceUri}`);
@@ -93,6 +119,14 @@ async function checkPlugin(url) {
       { status: 'workspace_requested', settings: attachmentSettings });
     assert.deepEqual(attachmentResult._meta?.file, file);
     assert.doesNotMatch(JSON.stringify(attachmentResult.content), /file_deployment_fixture|signature=fixture/);
+
+    const imported = await client.callTool(
+      { name: importToolName, arguments: { file, settings: attachmentSettings } }, undefined, { timeout: timeoutMs },
+    );
+    assert.equal(imported.isError ?? false, false);
+    assert.deepEqual(imported.structuredContent, { status: 'attachment_requested', settings: attachmentSettings });
+    assert.deepEqual(imported._meta?.file, file);
+    assert.doesNotMatch(JSON.stringify(imported.content), /file_deployment_fixture|signature=fixture/);
 
     const invalid = await client.callTool(
       { name: toolName, arguments: { unexpectedSmokeTestParameter: true } },

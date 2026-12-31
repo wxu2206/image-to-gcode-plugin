@@ -7,6 +7,7 @@ import { workspaceFileSchema, workspaceSettingsSchema, type WorkspaceSettings } 
 import { formatEstimatedDuration } from '../vendor/image-to-gcode/src/utils/duration';
 import { ToolpathPreview } from './ToolpathPreview';
 import { readAttachment } from './attachment';
+import { hostTransport } from './hostTransport';
 import { WorkspaceControls } from './WorkspaceControls';
 import {
   applyParameters, initialLayout, initialPaper, initialProfile, initialSettings,
@@ -75,11 +76,16 @@ function Workspace() {
   const pendingSettings = useRef<WorkspaceSettings>();
   const { settings, profile, paper, layout, mode } = configuration;
 
-  const request = useMemo(() => ({ source, settings, profile, paper, layout, mode, page }), [source, settings, profile, paper, layout, mode, page]);
+  const textLayout = source?.kind === 'text' ? layout : initialLayout;
+  const textMargin = source?.kind === 'text' ? paper.margin : 0;
+  const textPage = source?.kind === 'text' ? page : 0;
+  const rasterMode = source?.kind === 'raster' ? mode : 'raster';
+  const request = useMemo(() => ({ source, settings, profile, textLayout, textMargin, textPage, rasterMode }),
+    [source, settings, profile, textLayout, textMargin, textPage, rasterMode]);
   const currentJob = jobState?.request === request ? jobState.job : undefined;
   const jobError = jobState?.request === request ? jobState.error : undefined;
   const pending = Boolean(source && !currentJob && !jobError);
-  const readyCode = currentJob && reviewJob === currentJob && output?.job === currentJob ? output.code : undefined;
+  const readyCode = !reading && currentJob && reviewJob === currentJob && output?.job === currentJob ? output.code : undefined;
   const canDownload = !embedded || Boolean(hostApp?.getHostCapabilities()?.downloadFile);
   const canExpand = hostContext?.availableDisplayModes?.includes('fullscreen');
   const ratio = source && source.kind !== 'text' ? source.width / source.height : settings.outputWidth / settings.outputHeight;
@@ -90,6 +96,7 @@ function Workspace() {
   const configure = useCallback((params: WorkspaceSettings) => {
     const active = current.current.source;
     if (!active || importController.current) pendingSettings.current = { ...pendingSettings.current, ...params };
+    if (importController.current) return;
     setConfiguration((previous) => ({
       ...previous,
       ...applyParameters(
@@ -104,11 +111,10 @@ function Workspace() {
     setExportNotice('');
   }, []);
 
-  const selectSource = useCallback((next: Source, launchSettings?: WorkspaceSettings) => {
-    const pending = launchSettings ?? pendingSettings.current;
+  const selectSource = useCallback((next: Source, pending?: WorkspaceSettings) => {
     pendingSettings.current = undefined;
+    const active = current.current.source;
     setConfiguration((previous) => {
-      const active = current.current.source;
       const aspect = next.width / next.height;
       let settings = previous.settings;
       if (next.kind === 'text' && active?.kind !== 'text') {
@@ -129,6 +135,9 @@ function Workspace() {
     if (next.kind === 'text') {
       setText(next.text);
       setTextOpen(true);
+    } else {
+      setText('');
+      setTextOpen(false);
     }
   }, []);
 
@@ -138,18 +147,16 @@ function Workspace() {
     importController.current = controller;
     if (launchSettings) pendingSettings.current = launchSettings;
     setReading(true);
-    setSource(undefined);
     setSourceError(undefined);
-    setTextOpen(false);
-    setText('');
-    setExportError('');
-    setExportNotice('');
     try {
       const file = await load(controller.signal);
       const selected = await readSource(file, controller.signal);
-      if (!controller.signal.aborted) selectSource(selected);
+      if (!controller.signal.aborted) selectSource(selected, pendingSettings.current);
     } catch (error) {
-      if (!controller.signal.aborted) setSourceError(message(error));
+      if (!controller.signal.aborted) {
+        const retained = current.current.source ? ' The current drawing is still loaded.' : '';
+        setSourceError(`${message(error)}${retained}`);
+      }
     } finally {
       if (importController.current === controller) {
         importController.current = undefined;
@@ -163,7 +170,7 @@ function Workspace() {
     const config = state.configuration;
     const job = state.job;
     return {
-      status: job ? 'preview_ready' : state.reading ? 'importing_source' : state.pending ? 'preparing_preview' : 'no_current_preview',
+      status: state.reading ? 'importing_source' : job ? 'preview_ready' : state.pending ? 'preparing_preview' : 'no_current_preview',
       sourceType: state.source?.kind ?? null,
       widthMm: Math.round(config.settings.outputWidth * 1000) / 1000,
       heightMm: Math.round(config.settings.outputHeight * 1000) / 1000,
@@ -198,17 +205,16 @@ function Workspace() {
     }
     app.onhostcontextchanged = updateContext;
     app.ontoolresult = (result) => {
-      if (result.structuredContent?.status !== 'workspace_requested') return;
-      const parsed = workspaceSettingsSchema.safeParse(result.structuredContent.settings ?? {});
+      const workspace = result.structuredContent;
+      if (!workspace) return;
+      const status = workspace.status;
+      if (status !== 'workspace_requested' && status !== 'attachment_requested') return;
+      const parsed = workspaceSettingsSchema.safeParse(workspace.settings ?? {});
       if (!parsed.success) return;
-      if (result._meta?.file !== undefined) {
-        const attachment = workspaceFileSchema.safeParse(result._meta.file);
-        if (!attachment.success) {
-          configure(parsed.data);
-          setSourceError('ChatGPT did not provide a valid attachment. Choose the file in the workspace.');
-          return;
-        }
+      if (status === 'attachment_requested' || result._meta?.file !== undefined) {
+        const attachment = workspaceFileSchema.safeParse(result._meta?.file);
         void importSource(async (signal) => {
+          if (!attachment.success) throw new Error('ChatGPT did not provide a valid attachment. Choose the file in the workspace.');
           try {
             return await readAttachment(attachment.data, signal);
           } catch (error) {
@@ -241,7 +247,7 @@ function Workspace() {
       description: 'Read current dimensions, drawing and travel speeds, movement count, approximate runtime, and export preflight status.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, () => ({ content: [], structuredContent: activeJobSummary() }));
-    void app.connect().then(() => {
+    void app.connect(hostTransport(window.parent)).then(() => {
       if (!running) return;
       setHostApp(app);
       const context = app.getHostContext();
@@ -271,23 +277,23 @@ function Workspace() {
     setOutput(undefined);
     setExportError('');
     setExportNotice('');
-    const { source, settings, profile, paper, layout, mode, page } = request;
+    const { source, settings, profile, textLayout, textMargin, textPage, rasterMode } = request;
     if (!source) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setProgress({ label: 'Preparing preview…', fraction: 0 });
-      const textLayout = {
-        ...layout,
+      const layout = {
+        ...textLayout,
         pageWidthMm: settings.outputWidth,
         pageHeightMm: settings.outputHeight,
-        marginLeftMm: paper.margin,
-        marginRightMm: paper.margin,
-        marginTopMm: paper.margin,
-        marginBottomMm: paper.margin,
+        marginLeftMm: textMargin,
+        marginRightMm: textMargin,
+        marginTopMm: textMargin,
+        marginBottomMm: textMargin,
       };
-      void startJob(source, settings, profile, textLayout, page, controller.signal, (label, fraction) => {
+      void startJob(source, settings, profile, layout, textPage, controller.signal, (label, fraction) => {
         if (!controller.signal.aborted) setProgress({ label, fraction });
-      }, mode).then((job) => {
+      }, rasterMode).then((job) => {
         if (!controller.signal.aborted) setJobState({ request, job });
       }).catch((error: unknown) => {
         if (!controller.signal.aborted) setJobState({ request, error: message(error) });
@@ -303,11 +309,8 @@ function Workspace() {
 
   function plotText() {
     if (!text.trim()) return;
-    importController.current?.abort();
-    importController.current = undefined;
-    setReading(false);
     const edited = textSource(text);
-    selectSource(source?.kind === 'text' ? { ...source, text } : edited);
+    selectSource(source?.kind === 'text' ? { ...source, text } : edited, source ? undefined : pendingSettings.current);
   }
 
   async function changeDisplayMode() {
@@ -322,7 +325,7 @@ function Workspace() {
   }
 
   async function inspect() {
-    if (!currentJob || reviewJob !== currentJob) return;
+    if (importController.current || !currentJob || reviewJob !== currentJob) return;
     const job = currentJob;
     setExportError('');
     setExportNotice('');
@@ -338,7 +341,7 @@ function Workspace() {
   }
 
   async function download() {
-    if (!source || !readyCode) return;
+    if (importController.current || !source || !readyCode) return;
     const name = exportFilename(source, currentJob?.textPage ? page : undefined);
     setExportError('');
     setExportNotice('');
@@ -356,7 +359,7 @@ function Workspace() {
   }
 
   async function copy() {
-    if (!readyCode) return;
+    if (importController.current || !readyCode) return;
     setExportError('');
     setExportNotice('');
     try {
@@ -407,7 +410,7 @@ function Workspace() {
       <label className="field">Text to plot
         <textarea rows={4} maxLength={500_000} value={text} onChange={(event) => setText(event.target.value)} />
       </label>
-      <button type="button" disabled={!text.trim()} onClick={plotText}>Plot text</button>
+      <button type="button" disabled={reading || !text.trim()} onClick={plotText}>Plot text</button>
     </div>}
     {sourceError && <p className="alert" role="alert">{sourceError}</p>}
     {hostError && <p className="alert" role="status">{hostError}</p>}
@@ -415,10 +418,11 @@ function Workspace() {
       <div className="output-column">
         <ToolpathPreview moves={currentJob?.moves} timing={currentJob?.timing} settings={settings} paper={paper} hasSource={Boolean(source)} pending={pending || reading} theme={hostContext?.theme ?? theme} />
         <div className="job-status" role="status">
-          {pending ? <><progress max={1} value={progress.fraction || undefined} aria-label="Conversion progress" /><span>{progress.label}</span></>
+          {reading ? <span>{source ? 'Importing replacement. Export paused.' : 'Importing source…'}</span>
+            : pending ? <><progress max={1} value={progress.fraction || undefined} aria-label="Conversion progress" /><span>{progress.label}</span></>
             : currentJob ? <><strong>Preview ready</strong><span>{currentJob.stats.movementCount.toLocaleString()} movements</span>
               <span title="Estimated runtime is approximate">{formatEstimatedDuration(currentJob.stats.estimate.totalMinutes)}</span></>
-              : <span>{reading ? 'Reading source' : jobError ? 'Preview unavailable' : 'Waiting for a source'}</span>}
+              : <span>{jobError ? 'Preview unavailable' : 'Waiting for a source'}</span>}
         </div>
         {jobError && <p className="alert" role="alert">{jobError}</p>}
         {pageInfo && <div className="page-control">
@@ -442,11 +446,11 @@ function Workspace() {
             {attention.map((check) => <li key={check.id} className={check.severity}><strong>{check.title}</strong>{check.message && <span>{check.message}</span>}</li>)}
           </ul>}
           {currentJob.preflight.status !== 'blocked' && <>
-            <label className="checkbox review"><input type="checkbox" checked={reviewJob === currentJob} disabled={exportingJob === currentJob} onChange={(event) => {
+            <label className="checkbox review"><input type="checkbox" checked={reviewJob === currentJob} disabled={reading || exportingJob === currentJob} onChange={(event) => {
               setReviewJob(event.target.checked ? currentJob : undefined);
               if (!event.target.checked) setOutput(undefined);
             }} />I reviewed the preflight and will inspect the G-code before running it.</label>
-            <button type="button" disabled={reviewJob !== currentJob || exportingJob === currentJob} onClick={() => void inspect()}>
+            <button type="button" disabled={reading || reviewJob !== currentJob || exportingJob === currentJob} onClick={() => void inspect()}>
               {exportingJob === currentJob ? 'Preparing G-code…' : 'Inspect G-code'}
             </button>
           </>}

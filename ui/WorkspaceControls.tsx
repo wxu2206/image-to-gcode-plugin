@@ -17,11 +17,21 @@ type NumericProps = {
 };
 
 export function Numeric({ label, value, change, min, max, step }: NumericProps) {
-  const [draft, setDraft] = useState<string>();
-  return <label className="field">{label}
-    <input type="number" min={min} max={max} step="any" value={draft ?? String(Number(value.toFixed(4)))}
-      onBlur={() => setDraft(undefined)}
+  const id = useId();
+  const [draft, setDraft] = useState<{ value: string; invalid: boolean }>();
+  const formatted = String(Number(value.toFixed(4)));
+  const range = min !== undefined && max !== undefined ? ` from ${min} to ${max}`
+    : min !== undefined ? ` of ${min} or more` : max !== undefined ? ` of ${max} or less` : '';
+  return <div className="field">
+    <label htmlFor={id}>{label}</label>
+    <input id={id} type="number" min={min} max={max} step="any" value={draft?.value ?? formatted}
+      aria-invalid={draft?.invalid || undefined} aria-describedby={draft?.invalid ? `${id}-error` : undefined}
+      onBlur={() => { if (!draft?.invalid) setDraft(undefined); }}
       onKeyDown={(event) => {
+        if (event.key === 'Escape' && draft?.invalid) {
+          setDraft(undefined);
+          return;
+        }
         if (!step || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
         event.preventDefault();
         const next = Math.max(min ?? -Infinity, Math.min(max ?? Infinity, value + (event.key === 'ArrowUp' ? step : -step)));
@@ -29,11 +39,16 @@ export function Numeric({ label, value, change, min, max, step }: NumericProps) 
         change(next);
       }}
       onChange={(event) => {
-        setDraft(event.target.value);
-        if (Number.isFinite(event.target.valueAsNumber) && event.target.validity.valid) change(event.target.valueAsNumber);
+        const { value, valueAsNumber, validity } = event.currentTarget;
+        const invalid = !Number.isFinite(valueAsNumber) || !validity.valid;
+        setDraft({ value, invalid });
+        if (!invalid) change(valueAsNumber);
       }}
     />
-  </label>;
+    {draft?.invalid && <span className="field-error" id={`${id}-error`} aria-live="polite">
+      Enter a number{range}. The current setting is {formatted}.
+    </span>}
+  </div>;
 }
 
 function Accordion({ title, children, open }: { title: string; children: ReactNode; open?: boolean }) {

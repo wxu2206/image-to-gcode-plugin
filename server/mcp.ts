@@ -35,7 +35,7 @@ const outputSchema = z.strictObject({
   settings: workspaceSettingsSchema,
 });
 
-export function createMcpServer(loadWorkspaceHtml: (signal: AbortSignal) => Promise<string>) {
+export function createMcpServer(loadWorkspaceHtml: (signal: AbortSignal) => Promise<string>, reportError: (error: unknown) => void = () => {}) {
   const server = new McpServer({ name: "image-to-gcode", title: "Image to G-code", version: "0.1.0" });
 
   registerAppResource(
@@ -47,7 +47,8 @@ export function createMcpServer(loadWorkspaceHtml: (signal: AbortSignal) => Prom
       let text: string;
       try {
         text = await loadWorkspaceHtml(signal);
-      } catch {
+      } catch (error) {
+        reportError(error);
         throw new McpError(ErrorCode.InternalError, "The workspace could not be loaded. Try again.");
       }
       return { contents: [{ uri: WORKSPACE_URI, mimeType: RESOURCE_MIME_TYPE, text, _meta: resourceMeta }] };

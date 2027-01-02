@@ -40,7 +40,8 @@ async function serveMcp(request: Request, url: URL, env: Env): Promise<Response>
     return secureResponse(rpcError(403, "Origin is not permitted."));
   }
   const respond = (response: Response) => secureResponse(response, origin ?? undefined);
-  if (request.method === "OPTIONS" && origin) {
+  if (request.method === "OPTIONS") {
+    if (!origin) return respond(new Response(null, { status: 204, headers: { Allow: "POST, OPTIONS" } }));
     return respond(new Response(null, {
       status: 204,
       headers: {

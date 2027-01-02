@@ -4,9 +4,27 @@ const dimensionMm = z.number().positive().max(1_000_000);
 const offsetMm = z.number().min(-1_000_000).max(1_000_000);
 
 export const attachmentOrigins = ["https://files.oaiusercontent.com", "https://chatgpt.com"];
+export const widgetMarker = '<meta name="image-to-gcode-host" content="mcp">';
+export const MAX_TEXT_PAGE_MM = 2_000;
+
+export function attachmentUrl(candidate: string): URL {
+  const url = new URL(candidate);
+  if (!attachmentOrigins.includes(url.origin) || url.protocol !== 'https:' || url.username || url.password || candidate.includes('#')) {
+    throw new Error('Unsupported attachment download address.');
+  }
+  if (url.origin === 'https://chatgpt.com') {
+    const path = /^https:\/\/[^/?#]+(\/[^?#]*)/i.exec(candidate)?.[1];
+    const valid = path === '/backend-api/estuary/content' || (path?.startsWith('/backend-api/files/download/')
+      && path.slice('/backend-api/files/download/'.length).split('/').every((part) => /^[\w.-]+$/.test(part) && part !== '.' && part !== '..'));
+    if (!valid || path !== url.pathname) throw new Error('Unsupported ChatGPT attachment path.');
+  }
+  return url;
+}
 
 export const workspaceFileSchema = z.strictObject({
-  download_url: z.string().min(1).max(16_384).describe("Temporary download URL provided by ChatGPT."),
+  download_url: z.string().min(1).max(16_384).refine((value) => {
+    try { attachmentUrl(value); return true; } catch { return false; }
+  }, 'Use a supported ChatGPT attachment download URL.').describe("Temporary download URL provided by ChatGPT."),
   file_id: z.string().regex(/^[\w-]{1,256}$/).describe("Attachment ID provided by ChatGPT."),
   mime_type: z.string().max(255).optional(),
   file_name: z.string().max(255).optional(),
@@ -39,3 +57,10 @@ export const workspaceSettingsSchema = z.strictObject({
 });
 
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;
+
+export function textSizeError(settings: WorkspaceSettings): string | undefined {
+  const { widthMm, heightMm, paperWidthMm, paperHeightMm } = settings;
+  if ([widthMm, heightMm, paperWidthMm, paperHeightMm].some((size) => size !== undefined && size > MAX_TEXT_PAGE_MM)) {
+    return 'Text and paper dimensions must be 2,000 mm or less.';
+  }
+}

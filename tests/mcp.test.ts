@@ -5,10 +5,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import worker from "../server/worker.ts";
 import { IMPORT_FILE_TOOL, WORKSPACE_TOOL, WORKSPACE_URI } from "../server/mcp.ts";
-import { attachmentOrigins } from "../shared/workspace.ts";
+import { attachmentOrigins, widgetMarker } from "../shared/workspace.ts";
 
 const endpoint = new URL("https://mcp.imagetogcode.ca/mcp");
-const html = "<!doctype html><title>Image to G-code</title>";
+const html = "<!doctype html><head><title>Image to G-code</title></head>";
+const widgetHtml = html.replace("<head>", `<head>${widgetMarker}`);
 const env = {
   ASSETS: {
     async fetch(request: Request) {
@@ -65,7 +66,7 @@ test("lists and reads the widget with connections confined to attachment origins
   ]);
   const { contents: [workspace] } = await client.readResource({ uri: WORKSPACE_URI });
   assert.ok("text" in workspace);
-  assert.equal(workspace.text, html);
+  assert.equal(workspace.text, widgetHtml);
   assert.equal(workspace.mimeType, RESOURCE_MIME_TYPE);
   assert.deepEqual(workspace._meta?.ui, {
     csp: { connectDomains: attachmentOrigins, resourceDomains: [], frameDomains: [] },
@@ -110,6 +111,8 @@ test("rejects unsupported tools, invalid attachments and out-of-range settings",
     { settings: { threshold: 300 } },
     { settings: { toolOn: "CUSTOM_COMMAND" } },
     { text: "a".repeat(8_001) },
+    { text: " \n\t " },
+    { text: "Plot this", settings: { widthMm: 2_001 } },
   ]) {
     const result = await client.callTool({ name: WORKSPACE_TOOL, arguments: args });
     assert.equal(result.isError, true, JSON.stringify(args).slice(0, 200));
@@ -122,6 +125,27 @@ test("rejects unsupported tools, invalid attachments and out-of-range settings",
   assert.equal(missingFile.isError, true);
   assert.equal(missingId.isError, true);
   assert.equal(unsupported.isError, true);
+});
+
+test("validates complete attachment references before returning private metadata", async (t) => {
+  const client = await connect(t);
+  const importFrom = (download_url: string) => client.callTool({
+    name: IMPORT_FILE_TOOL, arguments: { file: { download_url, file_id: "fixture_id" } },
+  });
+  for (const address of [
+    "file-token", "https://example.com/file.svg", "http://files.oaiusercontent.com/file.svg",
+    "blob:https://files.oaiusercontent.com/file.svg", "https://chatgpt.com/profile",
+    "https://chatgpt.com/backend-api/files/download/%2e%2e/download/fixture",
+    "https://chatgpt.com/backend-api/files/download/fixture%2Ffile", "https://files.oaiusercontent.com/file.svg#fragment",
+  ]) {
+    const result = await importFrom(address);
+    assert.equal(result.isError, true, address);
+    assert.equal(result._meta?.file, undefined);
+    assert.doesNotMatch(JSON.stringify(result.content), /fixture_id|file-token/);
+  }
+  for (const url of ["https://chatgpt.com/backend-api/estuary/content?id=file-fixture", "https://chatgpt.com/backend-api/files/download/file-fixture"]) {
+    assert.equal((await importFrom(url)).isError, undefined);
+  }
 });
 
 test("sanitizes missing workspace asset errors", async (t) => {
@@ -143,6 +167,10 @@ test("returns minimal uncacheable health, and only exposes the defined routes", 
   assert.deepEqual(await health.json(), { status: "ok" });
   assert.equal((await send()).status, 405);
   assert.equal((await send({ method: "DELETE" })).status, 405);
+  const options = await send({ method: "OPTIONS" });
+  assert.equal(options.status, 204);
+  assert.equal(options.headers.get("allow"), "POST, OPTIONS");
+  assert.equal(options.headers.get("Access-Control-Allow-Origin"), null);
   assert.equal((await worker.fetch(new Request(new URL("/other", endpoint)), env)).status, 404);
 });
 
@@ -191,6 +219,6 @@ test("accepts one MCP message per POST and rejects batches before reading the wo
 
   const single = await post(request);
   assert.equal(single.status, 200);
-  assert.equal((await single.json()).result.contents[0].text, html);
+  assert.equal((await single.json()).result.contents[0].text, widgetHtml);
   assert.equal(reads, 1);
 });

@@ -5,6 +5,7 @@ import type { MachineProfile, Settings } from '../vendor/image-to-gcode/src/core
 import { strokeFonts } from '../vendor/image-to-gcode/src/text/fonts';
 import type { TextLayoutSettings } from '../vendor/image-to-gcode/src/text/types';
 import type { Source } from '../engine';
+import { MAX_TEXT_PAGE_MM } from '../shared/workspace';
 import { paperDimensions, type Paper, type Placement, type RasterMode } from './settings';
 
 type NumericProps = {
@@ -79,6 +80,8 @@ type Props = {
 export function WorkspaceControls(props: Props) {
   const id = useId();
   const { settings, profile, paper, layout, mode, source, updateSettings, updatePaper, updateProfile, updateLayout } = props;
+  const isText = source?.kind === 'text';
+  const maximumDimension = isText ? MAX_TEXT_PAGE_MM : 1_000_000;
   const dimensions = paperDimensions(paper);
   const marginFits = 2 * paper.margin < Math.min(dimensions.width, dimensions.height, settings.workWidth, settings.workHeight);
   return <aside className="controls" aria-label="Conversion settings">
@@ -95,11 +98,11 @@ export function WorkspaceControls(props: Props) {
           </select>
         </label>
         {paper.size === 'custom' && <>
-          <Numeric label="Paper width (mm)" value={paper.width} min={1} max={1_000_000} change={(width) => updatePaper({ width })} />
-          <Numeric label="Paper height (mm)" value={paper.height} min={1} max={1_000_000} change={(height) => updatePaper({ height })} />
+          <Numeric label="Paper width (mm)" value={paper.width} min={1} max={maximumDimension} change={(width) => updatePaper({ width })} />
+          <Numeric label="Paper height (mm)" value={paper.height} min={1} max={maximumDimension} change={(height) => updatePaper({ height })} />
         </>}
-        <Numeric label="Width (mm)" value={settings.outputWidth} min={0.01} max={1_000_000} change={(value) => props.resize('outputWidth', value)} />
-        <Numeric label="Height (mm)" value={settings.outputHeight} min={0.01} max={1_000_000} change={(value) => props.resize('outputHeight', value)} />
+        <Numeric label="Width (mm)" value={settings.outputWidth} min={0.01} max={maximumDimension} change={(value) => props.resize('outputWidth', value)} />
+        <Numeric label="Height (mm)" value={settings.outputHeight} min={0.01} max={maximumDimension} change={(value) => props.resize('outputHeight', value)} />
         <Numeric label="Rotation (°)" value={settings.rotationDeg} min={-180} max={180} step={15} change={(rotationDeg) => updateSettings({ rotationDeg })} />
         <Numeric label="Margin (mm)" value={paper.margin} min={0} max={1_000} change={(margin) => updatePaper({ margin })} />
         <Numeric label="X offset (mm)" value={settings.offsetX} min={-1_000_000} max={1_000_000} change={(offsetX) => updateSettings({ offsetX })} />

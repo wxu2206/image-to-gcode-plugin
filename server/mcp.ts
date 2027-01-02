@@ -6,7 +6,7 @@ import {
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { attachmentOrigins, workspaceFileSchema, workspaceSettingsSchema } from "../shared/workspace.ts";
+import { attachmentOrigins, textSizeError, widgetMarker, workspaceFileSchema, workspaceSettingsSchema } from "../shared/workspace.ts";
 
 export const WORKSPACE_URI = "ui://image-to-gcode/workspace.html";
 export const WORKSPACE_TOOL = "open_workspace";
@@ -24,7 +24,7 @@ const resourceMeta = {
 
 const inputSchema = z.strictObject({
   settings: workspaceSettingsSchema.optional().describe("Initial settings. Omit settings the user has not specified."),
-  text: z.string().min(1).max(8_000).optional().describe(
+  text: z.string().min(1).max(8_000).refine((value) => Boolean(value.trim()), 'Provide text to plot.').optional().describe(
     "Optional short text to plot as handwriting. Include it only when the user asks to plot that text.",
   ),
 });
@@ -64,7 +64,7 @@ export function createMcpServer(loadWorkspaceHtml: (signal: AbortSignal) => Prom
       } catch {
         throw new McpError(ErrorCode.InternalError, "The workspace could not be loaded. Try again.");
       }
-      return { contents: [{ uri: WORKSPACE_URI, mimeType: RESOURCE_MIME_TYPE, text, _meta: resourceMeta }] };
+      return { contents: [{ uri: WORKSPACE_URI, mimeType: RESOURCE_MIME_TYPE, text: text.replace("<head>", `<head>${widgetMarker}`), _meta: resourceMeta }] };
     },
   );
 
@@ -85,16 +85,20 @@ export function createMcpServer(loadWorkspaceHtml: (signal: AbortSignal) => Prom
         "openai/toolInvocation/invoked": "Conversion workspace opened",
       },
     },
-    ({ settings, text }) => ({
-      content: [{
-        type: "text",
-        text: text
-          ? "Configure and preview the supplied text in the workspace."
-          : "Choose a local file or enter text in the workspace to start converting.",
-      }],
-      structuredContent: { status: "workspace_requested" as const, settings: settings ?? {} },
-      ...(text === undefined ? {} : { _meta: { text } }),
-    }),
+    ({ settings, text }) => {
+      const error = text && settings && textSizeError(settings);
+      if (error) return { isError: true, content: [{ type: "text", text: error }] };
+      return {
+        content: [{
+          type: "text",
+          text: text
+            ? "Configure and preview the supplied text in the workspace."
+            : "Choose a local file or enter text in the workspace to start converting.",
+        }],
+        structuredContent: { status: "workspace_requested" as const, settings: settings ?? {} },
+        ...(text === undefined ? {} : { _meta: { text } }),
+      };
+    },
   );
 
   registerAppTool(

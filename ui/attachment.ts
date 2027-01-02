@@ -1,4 +1,4 @@
-import { attachmentOrigins, type WorkspaceFile } from '../shared/workspace';
+import { attachmentUrl, type WorkspaceFile } from '../shared/workspace';
 import { DOCUMENT_LIMITS } from '../vendor/image-to-gcode/src/text/import';
 import { SVG_LIMITS } from '../vendor/image-to-gcode/src/vector/model';
 
@@ -24,18 +24,6 @@ const formatByteLimits = new Map([
 type ChatGPTFileBridge = {
   getFileDownloadUrl?: (input: { fileId: string }) => Promise<{ downloadUrl: string }>;
 };
-
-function attachmentUrl(candidate: string): URL {
-  const url = new URL(candidate);
-  if (!attachmentOrigins.includes(url.origin) || url.username || url.password || url.hash) {
-    throw new Error('Unsupported attachment download address.');
-  }
-  if (url.hostname === 'chatgpt.com' && url.pathname !== '/backend-api/estuary/content'
-    && !url.pathname.startsWith('/backend-api/files/download/')) {
-    throw new Error('Unsupported ChatGPT attachment path.');
-  }
-  return url;
-}
 
 // The engine checks the complete file. A signature supplies a filename only
 // when the reference and download omit usable type and name information.
@@ -91,7 +79,9 @@ async function downloadFile(url: URL, file: WorkspaceFile, signal: AbortSignal):
   }
   if (!size) throw new Error('The attachment is empty.');
 
-  const mime = extensions.has(suppliedType) ? suppliedType : extensions.has(responseType) ? responseType : name ? '' : await guessType(parts);
+  const mime = extensions.has(suppliedType) ? suppliedType : extensions.has(responseType) ? responseType : extension ? '' : await guessType(parts);
+  const inferredLimit = formatByteLimits.get(extensions.get(mime) ?? '');
+  if (inferredLimit && size > inferredLimit) throw new RangeError(`Choose an attachment of ${inferredLimit / (1024 * 1024)} MB or smaller.`);
   return new File(parts, name || `chat-attachment${extensions.get(mime) ?? ''}`, { type: mime });
 }
 

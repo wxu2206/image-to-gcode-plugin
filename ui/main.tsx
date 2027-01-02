@@ -2,8 +2,8 @@ import { App, type McpUiHostContext } from '@modelcontextprotocol/ext-apps';
 import { Check, ChevronLeft, ChevronRight, Clipboard, Download, FileUp, Maximize2, Minimize2, Settings2, Type } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { readSource, startJob, textSource, type Job, type Source } from '../engine';
-import { workspaceFileSchema, workspaceSettingsSchema, type WorkspaceSettings } from '../shared/workspace';
+import { readSource, startJob, textSource, type Job, type Settings, type Source } from '../engine';
+import { MAX_TEXT_PAGE_MM, textSizeError, workspaceFileSchema, workspaceSettingsSchema, type WorkspaceSettings } from '../shared/workspace';
 import { formatEstimatedDuration } from '../vendor/image-to-gcode/src/utils/duration';
 import { ToolpathPreview } from './ToolpathPreview';
 import { readAttachment } from './attachment';
@@ -15,7 +15,7 @@ import {
 } from './settings';
 import './style.css';
 
-const embedded = window.parent !== window;
+const embedded = window.parent !== window && Boolean(document.querySelector('meta[name="image-to-gcode-host"][content="mcp"]'));
 const supportedFiles = '.png,.jpg,.jpeg,.webp,.svg,.docx,.pdf,image/png,image/jpeg,image/webp,image/svg+xml,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const initialConfiguration = {
@@ -26,6 +26,14 @@ const initialConfiguration = {
   mode: 'raster' as const,
 };
 type Configuration = Omit<typeof initialConfiguration, 'mode'> & { mode: 'raster' | 'contour' | 'grayscale' };
+type SizeAxis = 'outputWidth' | 'outputHeight';
+const placementSettings = ['placement', 'widthMm', 'heightMm', 'offsetXMm', 'offsetYMm'] as const;
+const manualSettingKeys = {
+  workWidth: 'workWidthMm', workHeight: 'workHeightMm', rotationDeg: 'rotationDeg',
+  feed: 'feedMmMin', travel: 'travelMmMin', threshold: 'threshold', invert: 'invert',
+  toolpathDetail: 'toolpathDetail', lineSpacing: 'lineSpacingMm', offsetX: 'offsetXMm', offsetY: 'offsetYMm',
+} satisfies Partial<Record<keyof Settings, keyof WorkspaceSettings>>;
+const manualPaperKeys = { size: 'paper', orientation: 'orientation', margin: 'marginMm', width: 'paperWidthMm', height: 'paperHeightMm' } as const;
 
 function message(error: unknown) {
   if (error instanceof DOMException && error.name === 'SecurityError') {
@@ -68,20 +76,23 @@ function Workspace() {
   const [hostContext, setHostContext] = useState<McpUiHostContext>();
   const [hostApp, setHostApp] = useState<App>();
   const [hostError, setHostError] = useState('');
-  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
-  const [theme, setTheme] = useState<'dark' | 'light'>(systemTheme.matches ? 'dark' : 'light');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   const fileInput = useRef<HTMLInputElement>(null);
   const codeInput = useRef<HTMLTextAreaElement>(null);
   const importController = useRef<AbortController>();
   const pendingSettings = useRef<WorkspaceSettings>();
+  const lastSizeAxis = useRef<SizeAxis>();
   const { settings, profile, paper, layout, mode } = configuration;
 
   const textLayout = source?.kind === 'text' ? layout : initialLayout;
   const textMargin = source?.kind === 'text' ? paper.margin : 0;
+  const dimensions = source?.kind === 'text' ? paperDimensions(paper) : undefined;
+  const textWidth = dimensions?.width;
+  const textHeight = dimensions?.height;
   const textPage = source?.kind === 'text' ? page : 0;
   const rasterMode = source?.kind === 'raster' ? mode : 'raster';
-  const request = useMemo(() => ({ source, settings, profile, textLayout, textMargin, textPage, rasterMode }),
-    [source, settings, profile, textLayout, textMargin, textPage, rasterMode]);
+  const request = useMemo(() => ({ source, settings, profile, textLayout, textMargin, textWidth, textHeight, textPage, rasterMode }),
+    [source, settings, profile, textLayout, textMargin, textWidth, textHeight, textPage, rasterMode]);
   const currentJob = jobState?.request === request ? jobState.job : undefined;
   const jobError = jobState?.request === request ? jobState.error : undefined;
   const pending = Boolean(source && !currentJob && !jobError);
@@ -90,13 +101,30 @@ function Workspace() {
   const canExpand = hostContext?.availableDisplayModes?.includes('fullscreen');
   const ratio = source && source.kind !== 'text' ? source.width / source.height : settings.outputWidth / settings.outputHeight;
 
-  const current = useRef({ configuration, source, job: currentJob, page, pending, reading });
-  current.current = { configuration, source, job: currentJob, page, pending, reading };
+  const current = useRef({ configuration, source, job: currentJob, jobError, page, pending, reading });
+  current.current = { configuration, source, job: currentJob, jobError, page, pending, reading };
+
+  const discardPending = useCallback((...keys: (keyof WorkspaceSettings)[]) => {
+    if (pendingSettings.current) for (const key of keys) delete pendingSettings.current[key];
+  }, []);
 
   const configure = useCallback((params: WorkspaceSettings) => {
     const active = current.current.source;
-    if (!active || importController.current) pendingSettings.current = { ...pendingSettings.current, ...params };
-    if (importController.current) return;
+    if (importController.current) {
+      pendingSettings.current = { ...pendingSettings.current, ...params };
+      return;
+    }
+    const error = active?.kind === 'text' ? textSizeError(params) : undefined;
+    if (error) {
+      setSourceError(error);
+      return error;
+    }
+    discardPending(...Object.keys(params) as (keyof WorkspaceSettings)[]);
+    if (!active && params.placement) {
+      // Refit against the actual source once its aspect ratio is known.
+      pendingSettings.current = { placement: params.placement, offsetXMm: params.offsetXMm, offsetYMm: params.offsetYMm };
+    }
+    if (params.widthMm !== undefined || params.heightMm !== undefined) lastSizeAxis.current = params.widthMm !== undefined ? 'outputWidth' : 'outputHeight';
     setConfiguration((previous) => ({
       ...previous,
       ...applyParameters(
@@ -107,21 +135,35 @@ function Workspace() {
       mode: params.mode ?? previous.mode,
     }));
     setPage(0);
+    setSourceError(undefined);
     setExportError('');
     setExportNotice('');
-  }, []);
+  }, [discardPending]);
 
   const selectSource = useCallback((next: Source, pending?: WorkspaceSettings) => {
+    const error = next.kind === 'text' && pending && textSizeError(pending);
+    if (error) throw new Error(error);
     pendingSettings.current = undefined;
     const active = current.current.source;
+    const sizeAxis = lastSizeAxis.current;
+    if (pending?.widthMm !== undefined || pending?.heightMm !== undefined) {
+      lastSizeAxis.current = pending.widthMm !== undefined ? 'outputWidth' : 'outputHeight';
+    }
     setConfiguration((previous) => {
       const aspect = next.width / next.height;
       let settings = previous.settings;
       if (next.kind === 'text' && active?.kind !== 'text') {
         const dimensions = paperDimensions(previous.paper);
         settings = { ...settings, outputWidth: dimensions.width, outputHeight: dimensions.height };
+        if (!active && sizeAxis) {
+          const requested = previous.settings[sizeAxis];
+          settings = previous.settings.lockAspect
+            ? resize(settings, sizeAxis, Math.min(MAX_TEXT_PAGE_MM, requested), dimensions.width / dimensions.height, true)
+            : { ...settings, lockAspect: false, outputWidth: Math.min(MAX_TEXT_PAGE_MM, previous.settings.outputWidth), outputHeight: Math.min(MAX_TEXT_PAGE_MM, previous.settings.outputHeight) };
+        }
       } else if (next.kind !== 'text' && settings.lockAspect) {
-        settings = resize(settings, 'outputWidth', settings.outputWidth, aspect);
+        const axis = sizeAxis ?? 'outputWidth';
+        settings = resize(settings, axis, settings[axis], aspect);
       }
       const config = pending ? applyParameters(settings, previous.profile, previous.paper, pending, aspect, next.kind === 'text')
         : { settings, profile: previous.profile, paper: previous.paper };
@@ -170,7 +212,8 @@ function Workspace() {
     const config = state.configuration;
     const job = state.job;
     return {
-      status: state.reading ? 'importing_source' : job ? 'preview_ready' : state.pending ? 'preparing_preview' : 'no_current_preview',
+      status: state.reading ? 'importing_source' : job ? 'preview_ready' : state.pending ? 'preparing_preview'
+        : state.jobError ? 'preview_error' : 'no_current_preview',
       sourceType: state.source?.kind ?? null,
       widthMm: Math.round(config.settings.outputWidth * 1000) / 1000,
       heightMm: Math.round(config.settings.outputHeight * 1000) / 1000,
@@ -220,13 +263,18 @@ function Workspace() {
           } catch (error) {
             signal.throwIfAborted();
             if (error instanceof RangeError) throw error;
-            throw new Error('This attachment could not be loaded from ChatGPT. Choose the file in the workspace.');
+            throw new Error('This attachment could not be loaded from ChatGPT. Choose the file in the workspace.', { cause: error });
           }
         }, parsed.data);
         return;
       }
       const importedText = result._meta?.text;
-      if (typeof importedText === 'string' && importedText.length <= 500_000 && importedText.trim()) {
+      if (typeof importedText === 'string') {
+        const error = textSizeError(parsed.data);
+        if (error || !importedText.trim() || importedText.length > 500_000) {
+          setSourceError(error ?? 'Enter text to plot in the workspace.');
+          return;
+        }
         importController.current?.abort();
         importController.current = undefined;
         setReading(false);
@@ -239,7 +287,8 @@ function Workspace() {
       inputSchema: workspaceSettingsSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, (params) => {
-      configure(params);
+      const error = configure(params);
+      if (error) return { isError: true, content: [{ type: 'text', text: error }] };
       return { content: [{ type: 'text', text: 'Settings sent to the workspace. The preview updates if a source is loaded.' }], structuredContent: { status: 'settings_requested' } };
     });
     app.registerTool('get_active_job_summary', {
@@ -269,7 +318,7 @@ function Workspace() {
       }, { timeout: 2_000 }).catch(() => undefined);
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [activeJobSummary, configuration, currentJob, hostApp, page, pending, reading, source]);
+  }, [activeJobSummary, configuration, currentJob, hostApp, jobError, page, pending, reading, source]);
 
   useEffect(() => {
     setJobState(undefined);
@@ -277,15 +326,15 @@ function Workspace() {
     setOutput(undefined);
     setExportError('');
     setExportNotice('');
-    const { source, settings, profile, textLayout, textMargin, textPage, rasterMode } = request;
+    const { source, settings, profile, textLayout, textMargin, textWidth, textHeight, textPage, rasterMode } = request;
     if (!source) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setProgress({ label: 'Preparing preview…', fraction: 0 });
       const layout = {
         ...textLayout,
-        pageWidthMm: settings.outputWidth,
-        pageHeightMm: settings.outputHeight,
+        pageWidthMm: textWidth ?? textLayout.pageWidthMm,
+        pageHeightMm: textHeight ?? textLayout.pageHeightMm,
         marginLeftMm: textMargin,
         marginRightMm: textMargin,
         marginTopMm: textMargin,
@@ -310,7 +359,7 @@ function Workspace() {
   function plotText() {
     if (!text.trim()) return;
     const edited = textSource(text);
-    selectSource(source?.kind === 'text' ? { ...source, text } : edited, source ? undefined : pendingSettings.current);
+    selectSource(source?.kind === 'text' ? { ...source, text } : edited);
   }
 
   async function changeDisplayMode() {
@@ -470,10 +519,24 @@ function Workspace() {
       </div>
       <WorkspaceControls
         settings={settings} profile={profile} paper={paper} layout={layout} mode={mode} source={source}
-        updateSettings={(patch) => setConfiguration((config) => ({ ...config, settings: { ...config.settings, ...patch } }))}
-        selectProfile={(profile) => setConfiguration((config) => ({ ...config, profile, settings: machineDefaults(config.settings, profile) }))}
-        updateProfile={(patch) => setConfiguration((config) => ({ ...config, profile: { ...config.profile, ...patch } }))}
+        updateSettings={(patch) => {
+          for (const key of Object.keys(manualSettingKeys) as (keyof typeof manualSettingKeys)[]) {
+            if (key in patch) discardPending(manualSettingKeys[key]);
+          }
+          if (patch.lockAspect !== undefined) discardPending('widthMm', 'heightMm');
+          if (patch.offsetX !== undefined || patch.offsetY !== undefined || patch.rotationDeg !== undefined) discardPending('placement');
+          setConfiguration((config) => ({ ...config, settings: { ...config.settings, ...patch } }));
+        }}
+        selectProfile={(profile) => {
+          discardPending('profile', 'feedMmMin', 'travelMmMin');
+          setConfiguration((config) => ({ ...config, profile, settings: machineDefaults(config.settings, profile) }));
+        }}
+        updateProfile={(patch) => {
+          discardPending('profile');
+          setConfiguration((config) => ({ ...config, profile: { ...config.profile, ...patch } }));
+        }}
         updatePaper={(patch) => {
+          discardPending(...(Object.keys(patch) as (keyof typeof manualPaperKeys)[]).map((key) => manualPaperKeys[key]));
           setConfiguration((config) => {
             const nextPaper = { ...config.paper, ...patch };
             const dimensions = paperDimensions(nextPaper);
@@ -488,16 +551,24 @@ function Workspace() {
           setConfiguration((config) => ({ ...config, layout: { ...config.layout, ...patch } }));
           setPage(0);
         }}
-        setMode={(mode) => setConfiguration((config) => ({ ...config, mode }))}
+        setMode={(mode) => {
+          discardPending('mode');
+          setConfiguration((config) => ({ ...config, mode }));
+        }}
         resize={(axis, value) => {
-          setConfiguration((config) => ({ ...config, settings: resize(config.settings, axis, value, ratio) }));
+          discardPending(...placementSettings);
+          lastSizeAxis.current = axis;
+          setConfiguration((config) => ({ ...config, settings: resize(config.settings, axis, value, ratio, source?.kind === 'text') }));
           setPage(0);
         }}
         place={(placement) => {
-          setConfiguration((config) => ({ ...config, settings: ownPaperPlacement(config.settings, config.paper, placement) }));
+          discardPending(...placementSettings);
+          setConfiguration((config) => ({ ...config, settings: ownPaperPlacement(config.settings, config.paper, placement, source?.kind === 'text') }));
           setPage(0);
         }}
         resetPlacement={() => {
+          discardPending(...placementSettings, 'rotationDeg');
+          lastSizeAxis.current = undefined;
           setConfiguration((config) => ({
             ...config,
             settings: {

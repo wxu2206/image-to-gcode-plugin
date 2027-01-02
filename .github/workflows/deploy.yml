@@ -42,9 +42,6 @@ jobs:
           npm run build
           npm run worker:check
 
-      - name: Check standalone sites before deployment
-        run: node scripts/check-deployment.mjs --websites-only
-
       - name: Deploy Worker
         run: npm run deploy
         env:
@@ -52,13 +49,36 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           WRANGLER_SEND_METRICS: 'false'
 
-      - name: Verify HTTPS endpoints and MCP
+      - name: Verify Worker HTTPS endpoints and MCP
         shell: bash
         run: |
           for attempt in 1 2 3 4 5; do
-            if node scripts/check-deployment.mjs https://mcp.imagetogcode.ca/mcp --check-websites; then
+            if node scripts/check-deployment.mjs https://mcp.imagetogcode.ca/mcp; then
               exit 0
             fi
             if [[ "$attempt" != 5 ]]; then sleep 30; fi
           done
           exit 1
+
+  # The standalone Pages app is deployed independently. Report its health
+  # separately, without granting this job the production environment or secrets.
+  # A failed check remains a failed job; it is never reported as healthy.
+  standalone:
+    name: Verify standalone sites (independent)
+    if: github.ref == 'refs/heads/main' && inputs.verified_hostname == 'mcp.imagetogcode.ca'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Check both public standalone URLs
+        run: node scripts/check-standalone.mjs

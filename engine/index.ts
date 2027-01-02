@@ -5,7 +5,6 @@ import { authorizeExport, buildPreflight, type PreflightResult } from '../vendor
 import type { ToolpathStats } from '../vendor/image-to-gcode/src/core/gcode';
 import { configurationErrors, profileErrors } from '../vendor/image-to-gcode/src/core/machine';
 import type { ConversionMode, MachineProfile, Move, Settings } from '../vendor/image-to-gcode/src/core/types';
-import { fromMillimetres } from '../vendor/image-to-gcode/src/core/units';
 import { decodeImageFile, inputFileKind, readImagePixels, readSvgFile } from '../vendor/image-to-gcode/src/image/loadImage';
 import { validateDocumentFile } from '../vendor/image-to-gcode/src/text/import';
 import { defaultTextLayout, type TextLayoutSettings, type TextPageInfo } from '../vendor/image-to-gcode/src/text/types';
@@ -144,9 +143,7 @@ export async function startJob(
   mode: RasterMode = 'raster',
 ): Promise<Job> {
   signal.throwIfAborted();
-  const jobSettings = source.kind === 'text'
-    ? { ...settings, outputWidth: fromMillimetres(layout.pageWidthMm, settings.units), outputHeight: fromMillimetres(layout.pageHeightMm, settings.units) }
-    : { ...settings };
+  const jobSettings = { ...settings };
   const jobProfile = { ...profile };
   const errors = [...configurationErrors(jobSettings, jobProfile.kind), ...profileErrors(jobProfile)];
   if (errors.length) throw new Error(errors.join(' '));
@@ -190,7 +187,8 @@ export async function startJob(
       current: true, placementPending: false, stats: result.stats, warnings,
       pathCount: result.timings.pathCount, settings: jobSettings, profile: jobProfile,
     });
-    if (jobProfile.kind !== 'cnc' && !(jobProfile.toolOn.trim() && jobProfile.toolOff.trim())) {
+    if (jobProfile.kind !== 'cnc' && !(jobProfile.toolOn.trim() && jobProfile.toolOff.trim())
+      && !preflight.checks.some((check) => check.id === 'post-processor' && check.severity === 'blocking')) {
       preflight.checks.push({ id: 'tool-commands', severity: 'blocking', title: 'Tool commands', message: 'Configure both tool-on and tool-off commands for this machine before exporting.' });
       preflight.status = 'blocked';
       preflight.blockingCount += 1;

@@ -1,10 +1,10 @@
 # ChatGPT workspace
 
-`open_workspace` opens the Image to G-code widget and accepts a ChatGPT attachment reference together with initial dimensions, placement, and drawing or travel speeds. Settings use millimetres, degrees, and millimetres per minute. The Worker returns the validated settings, an MCP Apps resource reference, and any attachment reference in private widget metadata. Generation and export happen in the widget. The server has no job store and does not download attachment bytes.
+`import_chat_file` requires a file reference from ChatGPT and accepts initial dimensions, placement, and drawing or travel speeds. Use it for an attachment or a ChatGPT-generated image that the host exposes as a file. `open_workspace` handles text and manual file selection. Settings use millimetres, degrees, and millimetres per minute. The Worker returns the validated settings, an MCP Apps resource reference, and any attachment reference in private widget metadata. Generation and export happen in the widget. The server has no job store and does not download attachment bytes.
 
 The Worker uses stateless Streamable HTTP at `/mcp`. It serves the built workspace from `ui://image-to-gcode/workspace.html`. The widget uses the MCP Apps host bridge to receive tool results and host context. The standalone Vite preview runs the same workspace without a ChatGPT host.
 
-The Worker validates tool parameters, limits MCP requests to 64 KiB, and rejects compressed request bodies and unapproved cross-origin browser requests. Responses from `/mcp` and `/health` carry `Cache-Control: no-store`. The widget allows connections to the supported ChatGPT file delivery origins and downloads attachments directly with a size limit. Its bundled browser workers perform document extraction and conversion. A host that blocks local workers cannot perform those conversions.
+The Worker validates tool parameters and attachment download URLs, limits MCP requests to 64 KiB, and rejects compressed request bodies and unapproved cross-origin browser requests. Responses from `/mcp` and `/health` carry `Cache-Control: no-store`. The widget allows connections to the supported ChatGPT file delivery origins and downloads attachments directly with a size limit. Its bundled browser workers perform document extraction and conversion. A host that blocks local workers cannot perform those conversions.
 
 ## Local development
 
@@ -30,6 +30,8 @@ Build the widget, then run the browser regression suite with `npm run test:brows
 ## Check the app in ChatGPT
 
 Once [the Worker deploys and passes its checks](cloudflare-deployment.md), enable developer mode in an authorized ChatGPT account and create an app pointing to `https://mcp.imagetogcode.ca/mcp`. The Worker is public and does not require app credentials. Follow OpenAI's current connection instructions if the settings labels differ or app creation requires workspace permission. [Connect to ChatGPT](https://developers.openai.com/plugins/deploy/connect-chatgpt)
+
+Refresh the app's tool list after deploying an update and confirm **Import a ChatGPT file** is listed.
 
 1. Start a chat with the app enabled and attach a small PNG or SVG. Ask, “Convert this attachment in Image to G-code. Make it 100 mm wide, draw at 1,200 mm/min, and set travel to 2,400 mm/min.”
 2. Confirm that the widget opens the attachment, applies the settings, and generates a preview. If ChatGPT cannot supply a supported download, use the workspace file picker. The requested settings apply to that file too.
@@ -64,5 +66,7 @@ CI regenerates the snapshot and tests the original application at the pinned com
 - **SVG:** Up to 5 MiB, with additional limits on geometry complexity. The original parser ignores external resources and unsupported elements.
 - **DOCX and text-based PDF:** Up to 25 MiB and 500,000 extracted characters. PDF source pages are limited to 500. The extractor keeps text and supported page boundaries. Scans require OCR outside the app.
 - **Typed text:** Up to 500,000 characters in the local workspace editor. The optional ChatGPT tool text parameter accepts up to 8,000 characters. The writing fonts cover printable ASCII.
+
+Text wraps to the selected paper size and margins. Width, height, and Fit to paper scale the plotted output. Text and custom paper dimensions for text are limited to 2,000 mm on either axis.
 
 The widget asks for coarser detail or a smaller drawing when the upstream complexity estimate exceeds 250,000 movements. This guard keeps automatic conversion responsive in an embedded view.

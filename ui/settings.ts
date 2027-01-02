@@ -1,4 +1,4 @@
-import type { WorkspaceSettings } from '../shared/workspace';
+import { MAX_TEXT_PAGE_MM, type WorkspaceSettings } from '../shared/workspace';
 import { defaults, profiles } from '../vendor/image-to-gcode/src/core/machine';
 import { normalizeRotation, rotatedDimensions, transformedBounds } from '../vendor/image-to-gcode/src/core/transform';
 import type { MachineProfile, Settings } from '../vendor/image-to-gcode/src/core/types';
@@ -34,15 +34,16 @@ export function paperDimensions(paper: Paper) {
       : { width, height };
 }
 
-export function ownPaperPlacement(settings: Settings, paper: Paper, placement: Placement) {
+export function ownPaperPlacement(settings: Settings, paper: Paper, placement: Placement, isText = false) {
   const dimensions = paperDimensions(paper);
   const next = { ...settings };
   const width = placement === 'fit' ? Math.min(dimensions.width, settings.workWidth) : dimensions.width;
   const height = placement === 'fit' ? Math.min(dimensions.height, settings.workHeight) : dimensions.height;
   if (placement === 'fit') {
     const bounds = rotatedDimensions(settings.outputWidth, settings.outputHeight, settings.rotationDeg);
-    const availableWidth = width - 2 * paper.margin;
-    const availableHeight = height - 2 * paper.margin;
+    const inset = isText ? 0 : 2 * paper.margin;
+    const availableWidth = width - inset;
+    const availableHeight = height - inset;
     if (availableWidth <= 0 || availableHeight <= 0 || bounds.width <= 0 || bounds.height <= 0) return settings;
     const scale = Math.min(availableWidth / bounds.width, availableHeight / bounds.height);
     next.outputWidth *= scale;
@@ -54,8 +55,9 @@ export function ownPaperPlacement(settings: Settings, paper: Paper, placement: P
   return next;
 }
 
-export function resize(settings: Settings, dimension: 'outputWidth' | 'outputHeight', value: number, ratio: number): Settings {
+export function resize(settings: Settings, dimension: 'outputWidth' | 'outputHeight', value: number, ratio: number, isText = false): Settings {
   if (!settings.lockAspect || !Number.isFinite(ratio) || ratio <= 0) return { ...settings, [dimension]: value };
+  if (isText) value = Math.min(value, MAX_TEXT_PAGE_MM * Math.min(1, dimension === 'outputWidth' ? ratio : 1 / ratio));
   return dimension === 'outputWidth'
     ? { ...settings, outputWidth: value, outputHeight: value / ratio }
     : { ...settings, outputWidth: value * ratio, outputHeight: value };
@@ -81,9 +83,9 @@ export function applyParameters(
   if (params.widthMm !== undefined && params.heightMm !== undefined) {
     next = { ...next, lockAspect: false, outputWidth: params.widthMm, outputHeight: params.heightMm };
   } else if (params.widthMm !== undefined) {
-    next = resize(next, 'outputWidth', params.widthMm, outputRatio);
+    next = resize(next, 'outputWidth', params.widthMm, outputRatio, isText);
   } else if (params.heightMm !== undefined) {
-    next = resize(next, 'outputHeight', params.heightMm, outputRatio);
+    next = resize(next, 'outputHeight', params.heightMm, outputRatio, isText);
   }
   next = {
     ...next,
@@ -97,8 +99,9 @@ export function applyParameters(
     toolpathDetail: params.toolpathDetail ?? next.toolpathDetail,
     lineSpacing: params.lineSpacingMm ?? next.lineSpacing,
   };
-  if (params.placement) next = ownPaperPlacement(next, nextPaper, params.placement);
+  if (params.placement) next = ownPaperPlacement(next, nextPaper, params.placement, isText);
   next.offsetX = params.offsetXMm ?? next.offsetX;
   next.offsetY = params.offsetYMm ?? next.offsetY;
-  return { settings: next, profile: nextProfile, paper: nextPaper };
+  const unchanged = (Object.keys(next) as (keyof Settings)[]).every((key) => Object.is(next[key], settings[key]));
+  return { settings: unchanged ? settings : next, profile: nextProfile, paper: nextPaper };
 }

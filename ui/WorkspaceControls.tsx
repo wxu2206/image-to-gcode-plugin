@@ -5,6 +5,7 @@ import type { MachineProfile, Settings } from '../vendor/image-to-gcode/src/core
 import { strokeFonts } from '../vendor/image-to-gcode/src/text/fonts';
 import type { TextLayoutSettings } from '../vendor/image-to-gcode/src/text/types';
 import type { Source } from '../engine';
+import { MAX_TEXT_PAGE_MM } from '../shared/workspace';
 import { paperDimensions, type Paper, type Placement, type RasterMode } from './settings';
 
 type NumericProps = {
@@ -17,11 +18,21 @@ type NumericProps = {
 };
 
 export function Numeric({ label, value, change, min, max, step }: NumericProps) {
-  const [draft, setDraft] = useState<string>();
-  return <label className="field">{label}
-    <input type="number" min={min} max={max} step="any" value={draft ?? String(Number(value.toFixed(4)))}
-      onBlur={() => setDraft(undefined)}
+  const id = useId();
+  const [draft, setDraft] = useState<{ value: string; invalid: boolean }>();
+  const formatted = String(Number(value.toFixed(4)));
+  const range = min !== undefined && max !== undefined ? ` from ${min} to ${max}`
+    : min !== undefined ? ` of ${min} or more` : max !== undefined ? ` of ${max} or less` : '';
+  return <div className="field">
+    <label htmlFor={id}>{label}</label>
+    <input id={id} type="number" min={min} max={max} step="any" value={draft?.value ?? formatted}
+      aria-invalid={draft?.invalid || undefined} aria-describedby={draft?.invalid ? `${id}-error` : undefined}
+      onBlur={() => { if (!draft?.invalid) setDraft(undefined); }}
       onKeyDown={(event) => {
+        if (event.key === 'Escape' && draft?.invalid) {
+          setDraft(undefined);
+          return;
+        }
         if (!step || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
         event.preventDefault();
         const next = Math.max(min ?? -Infinity, Math.min(max ?? Infinity, value + (event.key === 'ArrowUp' ? step : -step)));
@@ -29,11 +40,16 @@ export function Numeric({ label, value, change, min, max, step }: NumericProps) 
         change(next);
       }}
       onChange={(event) => {
-        setDraft(event.target.value);
-        if (Number.isFinite(event.target.valueAsNumber) && event.target.validity.valid) change(event.target.valueAsNumber);
+        const { value, valueAsNumber, validity } = event.currentTarget;
+        const invalid = !Number.isFinite(valueAsNumber) || !validity.valid;
+        setDraft({ value, invalid });
+        if (!invalid) change(valueAsNumber);
       }}
     />
-  </label>;
+    {draft?.invalid && <span className="field-error" id={`${id}-error`} aria-live="polite">
+      Enter a number{range}. The current setting is {formatted}.
+    </span>}
+  </div>;
 }
 
 function Accordion({ title, children, open }: { title: string; children: ReactNode; open?: boolean }) {
@@ -64,6 +80,8 @@ type Props = {
 export function WorkspaceControls(props: Props) {
   const id = useId();
   const { settings, profile, paper, layout, mode, source, updateSettings, updatePaper, updateProfile, updateLayout } = props;
+  const isText = source?.kind === 'text';
+  const maximumDimension = isText ? MAX_TEXT_PAGE_MM : 1_000_000;
   const dimensions = paperDimensions(paper);
   const marginFits = 2 * paper.margin < Math.min(dimensions.width, dimensions.height, settings.workWidth, settings.workHeight);
   return <aside className="controls" aria-label="Conversion settings">
@@ -80,11 +98,11 @@ export function WorkspaceControls(props: Props) {
           </select>
         </label>
         {paper.size === 'custom' && <>
-          <Numeric label="Paper width (mm)" value={paper.width} min={1} max={1_000_000} change={(width) => updatePaper({ width })} />
-          <Numeric label="Paper height (mm)" value={paper.height} min={1} max={1_000_000} change={(height) => updatePaper({ height })} />
+          <Numeric label="Paper width (mm)" value={paper.width} min={1} max={maximumDimension} change={(width) => updatePaper({ width })} />
+          <Numeric label="Paper height (mm)" value={paper.height} min={1} max={maximumDimension} change={(height) => updatePaper({ height })} />
         </>}
-        <Numeric label="Width (mm)" value={settings.outputWidth} min={0.01} max={1_000_000} change={(value) => props.resize('outputWidth', value)} />
-        <Numeric label="Height (mm)" value={settings.outputHeight} min={0.01} max={1_000_000} change={(value) => props.resize('outputHeight', value)} />
+        <Numeric label="Width (mm)" value={settings.outputWidth} min={0.01} max={maximumDimension} change={(value) => props.resize('outputWidth', value)} />
+        <Numeric label="Height (mm)" value={settings.outputHeight} min={0.01} max={maximumDimension} change={(value) => props.resize('outputHeight', value)} />
         <Numeric label="Rotation (°)" value={settings.rotationDeg} min={-180} max={180} step={15} change={(rotationDeg) => updateSettings({ rotationDeg })} />
         <Numeric label="Margin (mm)" value={paper.margin} min={0} max={1_000} change={(margin) => updatePaper({ margin })} />
         <Numeric label="X offset (mm)" value={settings.offsetX} min={-1_000_000} max={1_000_000} change={(offsetX) => updateSettings({ offsetX })} />

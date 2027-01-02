@@ -1,4 +1,5 @@
 import type { GcodeResult, MachineProfile, Move, Point, Settings, Toolpath } from './types';
+import type { Bounds } from './transform';
 import { distance, machinePoint } from './geometry';
 import { canonicalProfileErrors, configurationErrors, profileErrors, validate } from './machine';
 import { quantizeMachineNumber } from './numberFormat';
@@ -20,6 +21,8 @@ export type ToolpathStats = {
   time: number;
   estimate: RuntimeEstimate;
   bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ: number | null; maxZ: number | null } | null;
+  workingBounds: Bounds | null;
+  travelBounds: Bounds | null;
   /** Compact canonical diagnostics calculated in the worker's existing statistics pass. */
   diagnostics: {
     start: Point | null;
@@ -78,7 +81,7 @@ function assertToolpath(toolpath: Toolpath): void {
 
 function assertConfiguration(settings: Settings, profile: MachineProfile): void {
   const errors = [...configurationErrors(settings, profile.kind), ...canonicalProfileErrors(profile)];
-  if (profile.kind === 'cnc' && Number.isFinite(profile.passDepth)) {
+  if (profile.kind === 'cnc' && settings.passes > 1 && Number.isFinite(profile.passDepth)) {
     const passDepth = fromMillimetres(profile.passDepth, settings.units);
     if (quantizeMachineNumber(passDepth, settings.precision) <= 0) errors.push('Machine profile pass depth rounds to zero at the selected precision.');
   }
@@ -106,7 +109,10 @@ function buildCanonicalMovements(toolpath: Toolpath, settings: Settings, profile
     outsidePaths.add(id);
     (start ? outsideStarts : outsideExtents).add(id);
   };
-  let current: Point = profile.kind === 'cnc' ? { x: 0, y: 0 } : { x: 0, y: 0 };
+  let current: Point = { x: 0, y: 0 };
+  // Never assume the physical toolhead starts parked at machine X0 Y0.
+  let positionedXY = false;
+  const effectivePasses = profile.kind === 'cnc' ? settings.passes : 1;
   const xScale = settings.outputWidth / toolpath.width;
   const yScale = settings.outputHeight / toolpath.height;
 
@@ -123,17 +129,19 @@ function buildCanonicalMovements(toolpath: Toolpath, settings: Settings, profile
 
   let pointTotal = 0;
   for (const path of toolpath.paths) {
-    const repeats = path.kind === 'work' ? settings.passes : 1;
+    const repeats = path.kind === 'work' ? effectivePasses : 1;
     pointTotal += Math.max(0, path.points.length - 1) * repeats;
   }
   let pointDone = 0;
 
   const addMove = (command: Move['command'], rawTarget: Point, working: boolean, feed: number, pathId?: string, zOnly = false) => {
     const target = quantizePoint(rawTarget, settings);
-    if (isSamePoint(current, target)) return;
+    const mustPositionXY = !zOnly && !positionedXY;
+    if (!mustPositionXY && isSamePoint(current, target)) return;
     const move: Move = { command, from: current, to: target, working, feed: quantizeMachineNumber(feed, settings.precision), pathId, ...(zOnly ? { zOnly: true } : {}) };
     moves.push(move);
     current = target;
+    if (!zOnly) positionedXY = true;
   };
 
   const liftToSafeZ = (pathId?: string) => {
@@ -164,7 +172,7 @@ function buildCanonicalMovements(toolpath: Toolpath, settings: Settings, profile
       continue;
     }
 
-    for (let pass = 0; pass < settings.passes; pass += 1) {
+    for (let pass = 0; pass < effectivePasses; pass += 1) {
       if (profile.kind === 'cnc') liftToSafeZ(path.id);
       addMove('G0', { ...start, z: profile.kind === 'cnc' ? settings.safeZ : undefined }, false, settings.travel, path.id);
       const fullDepth = Math.max(settings.maxDepth, settings.workZ - pass * passDepth);
@@ -231,13 +239,11 @@ export function statistics(
   let time = 0;
   let workMinutes = 0;
   let travelMinutes = 0;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
+  const xyBounds = () => ({ minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity });
+  const workingBounds = xyBounds();
+  const travelBounds = xyBounds();
   let minZ = Infinity;
   let maxZ = -Infinity;
-  let hasCoordinates = false;
   let hasZ = false;
   let nonFiniteCoordinateCount = 0;
   let invalidFeedCount = 0;
@@ -256,17 +262,19 @@ export function statistics(
   const copyPoint = (point: Point): Point => ({ x: point.x, y: point.y, ...(point.z === undefined ? {} : { z: point.z }) });
   const start = moves.length > 0 && finitePoint(moves[0].from) ? copyPoint(moves[0].from) : null;
   const end = moves.length > 0 && finitePoint(moves[moves.length - 1].to) ? copyPoint(moves[moves.length - 1].to) : null;
-  const safeZTolerance = safety && Number.isInteger(safety.precision) && safety.precision >= 0
-    ? 0.5 * 10 ** -safety.precision
+  const expectedSafeZ = safety && Number.isFinite(safety.safeZ) && Number.isInteger(safety.precision) && safety.precision >= 0 && safety.precision <= 8
+    ? quantizeMachineNumber(safety.safeZ, safety.precision)
+    : safety?.safeZ ?? 0;
+  const safeZTolerance = safety && Number.isFinite(safety.safeZ)
+    ? Math.max(Number.EPSILON * 4 * Math.max(1, Math.abs(safety.safeZ)), 1e-12)
     : 0;
 
-  const includePoint = (point: Point) => {
+  const includePoint = (point: Point, bounds: Bounds) => {
     if (Number.isFinite(point.x) && Number.isFinite(point.y)) {
-      minX = Math.min(minX, point.x);
-      maxX = Math.max(maxX, point.x);
-      minY = Math.min(minY, point.y);
-      maxY = Math.max(maxY, point.y);
-      hasCoordinates = true;
+      bounds.minX = Math.min(bounds.minX, point.x);
+      bounds.maxX = Math.max(bounds.maxX, point.x);
+      bounds.minY = Math.min(bounds.minY, point.y);
+      bounds.maxY = Math.max(bounds.maxY, point.y);
     }
     if (point.z !== undefined && Number.isFinite(point.z)) {
       minZ = Math.min(minZ, point.z);
@@ -289,8 +297,8 @@ export function statistics(
     if (safety?.machineKind === 'cnc' && move.command === 'G0' && xyChanges) {
       const atSafeZ = move.from.z !== undefined && move.to.z !== undefined
         && Number.isFinite(move.from.z) && Number.isFinite(move.to.z)
-        && Math.abs(move.from.z - safety.safeZ) <= safeZTolerance
-        && Math.abs(move.to.z - safety.safeZ) <= safeZTolerance;
+        && Math.abs(move.from.z - expectedSafeZ) <= safeZTolerance
+        && Math.abs(move.to.z - expectedSafeZ) <= safeZTolerance;
       if (!atSafeZ) unsafeCncRapidCount += 1;
     }
     if (safety?.machineKind === 'cnc' && move.working) {
@@ -301,8 +309,9 @@ export function statistics(
         hasWorkingZ = true;
       }
     }
-    includePoint(move.from);
-    includePoint(move.to);
+    const bounds = move.working ? workingBounds : travelBounds;
+    includePoint(move.from, bounds);
+    includePoint(move.to, bounds);
     const moveDistance = distance(move.from, move.to);
     const validDistance = Number.isFinite(moveDistance) ? moveDistance : 0;
     if (move.working) {
@@ -320,6 +329,10 @@ export function statistics(
     previousWorking = move.working;
     if (index % 4096 === 0) onProgress?.(index, moves.length);
   }
+  const minX = Math.min(workingBounds.minX, travelBounds.minX);
+  const maxX = Math.max(workingBounds.maxX, travelBounds.maxX);
+  const minY = Math.min(workingBounds.minY, travelBounds.minY);
+  const maxY = Math.max(workingBounds.maxY, travelBounds.maxY);
   onProgress?.(moves.length, moves.length);
   return {
     work,
@@ -332,7 +345,7 @@ export function statistics(
     travelEfficiency: work + travel > 0 ? work / (work + travel) : 0,
     time,
     estimate: { totalMinutes: time, workMinutes, travelMinutes },
-    bounds: hasCoordinates
+    bounds: Number.isFinite(minX)
       ? {
         minX: minX === 0 ? 0 : minX,
         maxX: maxX === 0 ? 0 : maxX,
@@ -342,6 +355,8 @@ export function statistics(
         maxZ: hasZ ? (maxZ === 0 ? 0 : maxZ) : null,
       }
       : null,
+    workingBounds: Number.isFinite(workingBounds.minX) ? workingBounds : null,
+    travelBounds: Number.isFinite(travelBounds.minX) ? travelBounds : null,
     diagnostics: {
       start,
       end,

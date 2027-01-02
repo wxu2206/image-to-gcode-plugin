@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-
 import { checkWebsites } from './check-standalone.mjs';
+
 const resourceUri = 'ui://image-to-gcode/workspace.html';
 const toolName = 'open_workspace';
+const importToolName = 'import_chat_file';
 const args = process.argv.slice(2);
 const timeoutMs = 15000;
 
@@ -19,6 +21,14 @@ async function checkPlugin(url) {
   assert.match(health.headers.get('cache-control') ?? '', /\bno-store\b/i);
   assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(await health.json(), { status: 'ok' });
+
+  const standalone = await fetch(new URL('/', url), { signal: AbortSignal.timeout(timeoutMs) });
+  assert.equal(standalone.status, 200);
+  const script = (await standalone.text()).match(/<script\b[^>]*>([\s\S]*?)<\/script>/i)?.[1];
+  assert.ok(script, 'The standalone workspace must include its application script.');
+  const digest = createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
+  const jsPolicy = standalone.headers.get('content-security-policy')?.split('; ').find((entry) => entry.startsWith('script-src '));
+  assert.equal(jsPolicy, `script-src 'sha256-${digest}'`);
 
   const deniedOrigin = await fetch(url, {
     method: 'OPTIONS',
@@ -55,8 +65,12 @@ async function checkPlugin(url) {
     assert.equal(tool.annotations?.destructiveHint, false);
     assert.equal(tool.annotations?.openWorldHint, false);
     assert.equal(tool._meta?.ui?.resourceUri, resourceUri);
-    assert.deepEqual(tool._meta?.['openai/fileParams'], ['file']);
-    const fileSchema = tool.inputSchema.properties?.file;
+    const importer = tools.find(({ name }) => name === importToolName);
+    assert.ok(importer, `Missing tool ${importToolName}`);
+    assert.deepEqual(importer._meta?.['openai/fileParams'], ['file']);
+    assert.deepEqual(importer.inputSchema.required, ['file']);
+    assert.equal(importer._meta?.ui?.resourceUri, resourceUri);
+    const fileSchema = importer.inputSchema.properties?.file;
     assert.deepEqual(Object.keys(fileSchema?.properties ?? {}).sort(),
       ['download_url', 'file_id', 'file_name', 'mime_type']);
     assert.deepEqual([...(fileSchema?.required ?? [])].sort(), ['download_url', 'file_id']);
@@ -69,6 +83,7 @@ async function checkPlugin(url) {
     assert.equal(widget.mimeType, 'text/html;profile=mcp-app');
     assert.ok(/<html[\s>]/i.test(widget.text ?? ''), 'The workspace resource must contain an HTML document.');
     assert.ok(/<script[\s>]/i.test(widget.text ?? ''), 'The workspace resource must include its application script.');
+    assert.ok(widget.text?.includes('<meta name="image-to-gcode-host" content="mcp">'));
 
     const settings = { paper: 'a4', widthMm: 100 };
     const result = await client.callTool(
@@ -85,12 +100,12 @@ async function checkPlugin(url) {
     };
     const attachmentSettings = { widthMm: 100, feedMmMin: 1200, travelMmMin: 2400 };
     const attachmentResult = await client.callTool(
-      { name: toolName, arguments: { file, settings: attachmentSettings } },
+      { name: importToolName, arguments: { file, settings: attachmentSettings } },
       undefined, { timeout: timeoutMs },
     );
     assert.equal(attachmentResult.isError ?? false, false);
     assert.deepEqual(attachmentResult.structuredContent,
-      { status: 'workspace_requested', settings: attachmentSettings });
+      { status: 'attachment_requested', settings: attachmentSettings });
     assert.deepEqual(attachmentResult._meta?.file, file);
     assert.doesNotMatch(JSON.stringify(attachmentResult.content), /file_deployment_fixture|signature=fixture/);
 

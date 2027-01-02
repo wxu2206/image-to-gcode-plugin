@@ -4,11 +4,12 @@ import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import worker from "../server/worker.ts";
-import { WORKSPACE_TOOL, WORKSPACE_URI } from "../server/mcp.ts";
-import { attachmentOrigins } from "../shared/workspace.ts";
+import { IMPORT_FILE_TOOL, WORKSPACE_TOOL, WORKSPACE_URI } from "../server/mcp.ts";
+import { attachmentOrigins, widgetMarker } from "../shared/workspace.ts";
 
 const endpoint = new URL("https://mcp.imagetogcode.ca/mcp");
-const html = "<!doctype html><title>Image to G-code</title>";
+const html = "<!doctype html><head><title>Image to G-code</title></head>";
+const widgetHtml = html.replace("<head>", `<head>${widgetMarker}`);
 const env = {
   ASSETS: {
     async fetch(request: Request) {
@@ -31,22 +32,28 @@ async function connect(t: TestContext, bindings = env) {
   return client;
 }
 
-test("initializes a stateless client and advertises a read-only workspace tool", async (t) => {
+test("advertises separate workspace and required-file import tools", async (t) => {
   const client = await connect(t);
   assert.equal(client.getServerVersion()?.name, "image-to-gcode");
   assert.ok(client.getServerCapabilities()?.resources);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 1);
-  const [tool] = tools;
-  assert.equal(tool.name, WORKSPACE_TOOL);
-  assert.equal(tool.inputSchema.additionalProperties, false);
-  assert.ok(tool.outputSchema);
-  assert.equal(tool.annotations?.readOnlyHint, true);
-  assert.equal(tool.annotations?.openWorldHint, false);
-  assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }]);
-  assert.deepEqual(tool._meta?.ui, { resourceUri: WORKSPACE_URI, visibility: ["model"] });
-  assert.deepEqual(tool._meta?.["openai/fileParams"], ["file"]);
-  const file = tool.inputSchema.properties?.file as { properties?: object; required?: string[] };
+  assert.equal(tools.length, 2);
+  const workspace = tools.find(({ name }) => name === WORKSPACE_TOOL);
+  const importer = tools.find(({ name }) => name === IMPORT_FILE_TOOL);
+  assert.ok(workspace);
+  assert.ok(importer);
+  for (const tool of [workspace, importer]) {
+    assert.equal(tool.inputSchema.additionalProperties, false);
+    assert.ok(tool.outputSchema);
+    assert.equal(tool.annotations?.readOnlyHint, true);
+    assert.equal(tool.annotations?.openWorldHint, false);
+    assert.deepEqual(tool._meta?.securitySchemes, [{ type: "noauth" }]);
+    assert.deepEqual(tool._meta?.ui, { resourceUri: WORKSPACE_URI, visibility: ["model"] });
+  }
+  assert.equal(workspace._meta?.["openai/fileParams"], undefined);
+  assert.deepEqual(importer._meta?.["openai/fileParams"], ["file"]);
+  assert.deepEqual(importer.inputSchema.required, ["file"]);
+  const file = importer.inputSchema.properties?.file as { properties?: object; required?: string[] };
   assert.deepEqual(Object.keys(file.properties ?? {}).sort(), ["download_url", "file_id", "file_name", "mime_type"]);
   assert.deepEqual(file.required?.sort(), ["download_url", "file_id"]);
 });
@@ -59,7 +66,7 @@ test("lists and reads the widget with connections confined to attachment origins
   ]);
   const { contents: [workspace] } = await client.readResource({ uri: WORKSPACE_URI });
   assert.ok("text" in workspace);
-  assert.equal(workspace.text, html);
+  assert.equal(workspace.text, widgetHtml);
   assert.equal(workspace.mimeType, RESOURCE_MIME_TYPE);
   assert.deepEqual(workspace._meta?.ui, {
     csp: { connectDomains: attachmentOrigins, resourceDomains: [], frameDomains: [] },
@@ -87,9 +94,9 @@ test("passes a single attachment privately with drawing dimensions and speeds", 
   const client = await connect(t);
   const file = { download_url: "https://files.oaiusercontent.com/test?signature=fixture", file_id: "file_fixture" };
   const settings = { widthMm: 100, feedMmMin: 1200, travelMmMin: 2400 };
-  const result = await client.callTool({ name: WORKSPACE_TOOL, arguments: { file, settings } });
+  const result = await client.callTool({ name: IMPORT_FILE_TOOL, arguments: { file, settings } });
   assert.equal(result.isError, undefined);
-  assert.deepEqual(result.structuredContent, { status: "workspace_requested", settings });
+  assert.deepEqual(result.structuredContent, { status: "attachment_requested", settings });
   assert.deepEqual(result._meta?.file, file);
   assert.doesNotMatch(JSON.stringify(result.content), /file_fixture|signature/);
 });
@@ -103,15 +110,42 @@ test("rejects unsupported tools, invalid attachments and out-of-range settings",
     { settings: { widthMm: "100" } },
     { settings: { threshold: 300 } },
     { settings: { toolOn: "CUSTOM_COMMAND" } },
-    { file: { download_url: "https://example.com/input.svg" } },
-    { file: { download_url: "https://files.oaiusercontent.com/test", file_id: "file_fixture" }, text: "Hello" },
     { text: "a".repeat(8_001) },
+    { text: " \n\t " },
+    { text: "Plot this", settings: { widthMm: 2_001 } },
   ]) {
     const result = await client.callTool({ name: WORKSPACE_TOOL, arguments: args });
     assert.equal(result.isError, true, JSON.stringify(args).slice(0, 200));
   }
-  const result = await client.callTool({ name: "export_gcode" });
-  assert.equal(result.isError, true);
+  const missingFile = await client.callTool({ name: IMPORT_FILE_TOOL, arguments: { settings: { widthMm: 100 } } });
+  const missingId = await client.callTool({
+    name: IMPORT_FILE_TOOL, arguments: { file: { download_url: "https://files.oaiusercontent.com/test" } },
+  });
+  const unsupported = await client.callTool({ name: "export_gcode" });
+  assert.equal(missingFile.isError, true);
+  assert.equal(missingId.isError, true);
+  assert.equal(unsupported.isError, true);
+});
+
+test("validates complete attachment references before returning private metadata", async (t) => {
+  const client = await connect(t);
+  const importFrom = (download_url: string) => client.callTool({
+    name: IMPORT_FILE_TOOL, arguments: { file: { download_url, file_id: "fixture_id" } },
+  });
+  for (const address of [
+    "file-token", "https://example.com/file.svg", "http://files.oaiusercontent.com/file.svg",
+    "blob:https://files.oaiusercontent.com/file.svg", "https://chatgpt.com/profile",
+    "https://chatgpt.com/backend-api/files/download/%2e%2e/download/fixture",
+    "https://chatgpt.com/backend-api/files/download/fixture%2Ffile", "https://files.oaiusercontent.com/file.svg#fragment",
+  ]) {
+    const result = await importFrom(address);
+    assert.equal(result.isError, true, address);
+    assert.equal(result._meta?.file, undefined);
+    assert.doesNotMatch(JSON.stringify(result.content), /fixture_id|file-token/);
+  }
+  for (const url of ["https://chatgpt.com/backend-api/estuary/content?id=file-fixture", "https://chatgpt.com/backend-api/files/download/file-fixture"]) {
+    assert.equal((await importFrom(url)).isError, undefined);
+  }
 });
 
 test("sanitizes missing workspace asset errors", async (t) => {
@@ -133,6 +167,10 @@ test("returns minimal uncacheable health, and only exposes the defined routes", 
   assert.deepEqual(await health.json(), { status: "ok" });
   assert.equal((await send()).status, 405);
   assert.equal((await send({ method: "DELETE" })).status, 405);
+  const options = await send({ method: "OPTIONS" });
+  assert.equal(options.status, 204);
+  assert.equal(options.headers.get("allow"), "POST, OPTIONS");
+  assert.equal(options.headers.get("Access-Control-Allow-Origin"), null);
   assert.equal((await worker.fetch(new Request(new URL("/other", endpoint)), env)).status, 404);
 });
 
@@ -152,6 +190,7 @@ test("rejects malformed, compressed, and oversized MCP bodies", async () => {
   const headers = { Accept: "application/json, text/event-stream", "Content-Type": "application/json" };
   const malformed = await send({ method: "POST", headers, body: "{" });
   assert.equal(malformed.status, 400);
+  assert.equal((await malformed.json()).error.code, -32700);
 
   const compressed = await send({ method: "POST", headers: { ...headers, "Content-Encoding": "gzip" }, body: "{}" });
   assert.equal(compressed.status, 415);
@@ -162,4 +201,24 @@ test("rejects malformed, compressed, and oversized MCP bodies", async () => {
     method: "POST", headers: { ...headers, "Content-Length": "65537" }, body: "{}",
   });
   assert.equal(declaredOversize.status, 413);
+});
+
+test("accepts one MCP message per POST and rejects batches before reading the workspace asset", async () => {
+  const request = { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: WORKSPACE_URI } };
+  const headers = { Accept: "application/json, text/event-stream", "Content-Type": "application/json" };
+  let reads = 0;
+  const bindings = { ASSETS: { async fetch(request: Request) { reads++; return env.ASSETS.fetch(request); } } };
+  const post = (message: unknown) => worker.fetch(new Request(endpoint, {
+    method: "POST", headers, body: JSON.stringify(message),
+  }), bindings);
+
+  const batch = await post([request]);
+  assert.equal(batch.status, 400);
+  assert.match((await batch.json()).error.message, /one MCP message/);
+  assert.equal(reads, 0);
+
+  const single = await post(request);
+  assert.equal(single.status, 200);
+  assert.equal((await single.json()).result.contents[0].text, widgetHtml);
+  assert.equal(reads, 1);
 });

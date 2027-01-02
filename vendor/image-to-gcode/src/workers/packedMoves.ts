@@ -57,9 +57,45 @@ function previewRangesFromPacked(packed: PackedMoves, quality: PreviewQuality, o
   assertPackedMoves(packed);
   const budget = previewBudgets[quality];
   if (!packed.count) return [];
+  // Preserve the canonical excursions in each direction, even at low quality.
+  // An ordinary stride can hide a short spike beyond the machine or paper.
+  const extrema = Array.from({ length: 8 }, () => ({ coordinate: -Infinity, index: 0 }));
   let runCount = 1;
-  for (let index = 1; index < packed.count; index += 1) if (!sameVisualRun(packed.flags[index - 1], packed.flags[index])) runCount += 1;
-  const stride = Math.max(1, Math.ceil((packed.count - runCount) / Math.max(1, budget - runCount)));
+  for (let index = 0; index < packed.count; index += 1) {
+    if (index > 0 && !sameVisualRun(packed.flags[index - 1], packed.flags[index])) runCount += 1;
+    if (packed.count <= budget) continue;
+    const group = packed.flags[index] & WORKING ? 0 : 4;
+    const offset = index * 4;
+    for (let axis = 0; axis < 2; axis += 1) {
+      const from = packed.coordinates[offset + axis];
+      const to = packed.coordinates[offset + axis + 2];
+      const maximum = Math.max(from, to);
+      const minimum = -Math.min(from, to);
+      const high = extrema[group + axis * 2];
+      const low = extrema[group + axis * 2 + 1];
+      if (maximum > high.coordinate) { high.coordinate = maximum; high.index = index; }
+      if (minimum > low.coordinate) { low.coordinate = minimum; low.index = index; }
+    }
+  }
+  const protectedEnds = new Set<number>([packed.count - 1]);
+  let firstWorking = -1;
+  let lastWorking = -1;
+  for (let index = 0; index < packed.count; index += 1) {
+    if (!(packed.flags[index] & WORKING)) continue;
+    if (firstWorking === -1) firstWorking = index;
+    lastWorking = index;
+  }
+  if (firstWorking !== -1) protectedEnds.add(firstWorking);
+  if (lastWorking !== -1) protectedEnds.add(lastWorking);
+  for (const { index, coordinate } of extrema) {
+    if (!Number.isFinite(coordinate)) continue;
+    protectedEnds.add(index);
+    if (index > 0) protectedEnds.add(index - 1);
+  }
+  const breakpoints = [...protectedEnds].sort((a, b) => a - b);
+  let breakpoint = 0;
+  const stride = packed.count <= budget ? 1
+    : Math.max(1, Math.ceil((packed.count - runCount) / Math.max(1, budget - runCount - protectedEnds.size)));
   const preview: PreviewRange[] = [];
   let runStart = 0;
   const point = (index: number, target: boolean) => {
@@ -70,28 +106,42 @@ function previewRangesFromPacked(packed: PackedMoves, quality: PreviewQuality, o
     let runEnd = runStart + 1;
     while (runEnd < packed.count && sameVisualRun(packed.flags[runEnd - 1], packed.flags[runEnd])) runEnd += 1;
     let from = point(runStart, false);
-    for (let index = runStart; index < runEnd; index += stride) {
-      const end = Math.min(runEnd - 1, index + stride - 1);
+    for (let index = runStart; index < runEnd;) {
+      const end = Math.min(runEnd - 1, index + stride - 1, breakpoints[breakpoint]);
+      if (end === breakpoints[breakpoint]) breakpoint += 1;
+      index = end + 1;
       const flag = packed.flags[end];
       const to = point(end, true);
       preview.push({ move: { command: flag & G1 ? 'G1' : 'G0', from, to, working: Boolean(flag & WORKING) }, endIndex: end });
       from = to;
-    }
-    const last = runEnd - 1;
-    const lastTo = point(last, true);
-    if (preview[preview.length - 1].move.to.x !== lastTo.x || preview[preview.length - 1].move.to.y !== lastTo.y) {
-      const flag = packed.flags[last];
-      preview.push({ move: { command: flag & G1 ? 'G1' : 'G0', from, to: lastTo, working: Boolean(flag & WORKING) }, endIndex: last });
     }
     runStart = runEnd;
     if (runStart % 4096 === 0) onProgress?.(runStart, packed.count);
   }
   onProgress?.(packed.count, packed.count);
   if (preview.length <= budget) return preview;
+  // Sample working and travel moves independently so an even stride can never
+  // alias onto only travel moves in alternating single-segment jobs.
+  let workingTotal = 0;
+  let travelTotal = 0;
+  for (let index = 0; index < preview.length; index += 1) {
+    if (preview[index].move.working) workingTotal += 1;
+    else travelTotal += 1;
+  }
+  const available = Math.max(1, budget - protectedEnds.size);
+  const workingBudget = workingTotal === 0 ? 0 : Math.max(1, Math.round(available * (workingTotal / preview.length)));
+  const travelBudget = travelTotal === 0 ? 0 : Math.max(1, available - workingBudget);
+  const workingStride = workingTotal > 0 ? Math.max(1, Math.ceil(workingTotal / workingBudget)) : 1;
+  const travelStride = travelTotal > 0 ? Math.max(1, Math.ceil(travelTotal / travelBudget)) : 1;
   const limited: PreviewRange[] = [];
-  const visualStride = Math.ceil(preview.length / budget);
-  for (let index = 0; index < preview.length; index += visualStride) limited.push(preview[index]);
-  if (limited[limited.length - 1] !== preview[preview.length - 1]) limited.push(preview[preview.length - 1]);
+  let workingSeen = 0;
+  let travelSeen = 0;
+  for (let index = 0; index < preview.length; index += 1) {
+    const item = preview[index];
+    const isWorking = item.move.working;
+    const keepByStride = isWorking ? (workingSeen++ % workingStride === 0) : (travelSeen++ % travelStride === 0);
+    if (keepByStride || protectedEnds.has(item.endIndex)) limited.push(item);
+  }
   return limited;
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Crosshair, Minus, Pause, Play, Plus } from 'lucide-react';
+import { Crosshair, Minus, Move as PanIcon, Pause, Play, Plus } from 'lucide-react';
 import type { Move, Settings } from '../vendor/image-to-gcode/src/core/types';
 import { advancePlaybackMinutes, playbackPosition } from '../vendor/image-to-gcode/src/visualization/playback';
 import { formatPlaybackClock } from '../vendor/image-to-gcode/src/utils/duration';
@@ -20,9 +20,10 @@ const restingView = { zoom: 1, x: 0, y: 0 };
 
 export function ToolpathPreview({ moves, timing, settings, paper, hasSource, pending, theme }: PreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const pointer = useRef<{ x: number; y: number } | null>(null);
+  const pointer = useRef<{ id: number; x: number; y: number } | null>(null);
   const [view, setView] = useState(restingView);
   const [travel, setTravel] = useState(false);
+  const [touchPan, setTouchPan] = useState(false);
   const [paths, setPaths] = useState<{ moves: readonly Move[]; work: Path2D; travel: Path2D }>();
   const [size, setSize] = useState({ width: 0, height: 0 });
   const { workWidth, workHeight } = settings;
@@ -115,11 +116,15 @@ export function ToolpathPreview({ moves, timing, settings, paper, hasSource, pen
     const element = canvasRef.current;
     const context = element?.getContext('2d');
     if (!element || !context || !size.width || !size.height || workWidth <= 0 || workHeight <= 0) return;
-    const density = Math.min(3, window.devicePixelRatio || 1);
     const width = size.width;
     const height = size.height;
-    element.width = Math.round(width * density);
-    element.height = Math.round(height * density);
+    const density = Math.min(3, window.devicePixelRatio || 1, Math.sqrt(4_000_000 / (width * height)));
+    const backingWidth = Math.max(1, Math.round(width * density));
+    const backingHeight = Math.max(1, Math.round(height * density));
+    if (element.width !== backingWidth) element.width = backingWidth;
+    if (element.height !== backingHeight) element.height = backingHeight;
+    context.save();
+    context.clearRect(0, 0, backingWidth, backingHeight);
     context.setTransform(density, 0, 0, density, 0, 0);
     const colors = getComputedStyle(element);
     const accent = colors.getPropertyValue('--accent').trim();
@@ -186,6 +191,7 @@ export function ToolpathPreview({ moves, timing, settings, paper, hasSource, pen
       context.stroke(paths.work);
       context.restore();
     }
+    context.restore();
   }, [size, workWidth, workHeight, dimensions.width, dimensions.height, paper.margin, scale, originX, originY, travel, paths, moves, theme]);
 
   const zoom = (factor: number) => setView((previous) => ({ ...previous, zoom: clampZoom(previous.zoom * factor) }));
@@ -198,28 +204,30 @@ export function ToolpathPreview({ moves, timing, settings, paper, hasSource, pen
           <button type="button" className="icon-only" onClick={() => zoom(1 / 1.2)} aria-label="Zoom out" title="Zoom out"><Minus /></button>
           <button type="button" className="icon-only" onClick={() => zoom(1.2)} aria-label="Zoom in" title="Zoom in"><Plus /></button>
           <button type="button" className="icon-only" onClick={() => setView(restingView)} aria-label="Reset preview view" title="Reset view"><Crosshair /></button>
+          <button type="button" className="icon-only touch-pan" aria-label="Pan with touch" title="Pan with touch" aria-pressed={touchPan} onClick={() => setTouchPan(!touchPan)}><PanIcon /></button>
           <button type="button" className="travel-toggle" aria-pressed={travel} onClick={() => setTravel(!travel)}>Travel</button>
         </div>
       </div>
       <div className="plot">
         <canvas
           ref={canvasRef}
+          data-touch-pan={touchPan}
           tabIndex={0}
           aria-label="Toolpath view. Arrow keys pan. Plus and minus zoom. Zero resets the view."
           onPointerDown={(event) => {
-            if (event.button !== 0) return;
-            pointer.current = { x: event.clientX, y: event.clientY };
+            if (event.button !== 0 || !event.isPrimary || (event.pointerType === 'touch' && !touchPan)) return;
+            pointer.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
             event.currentTarget.setPointerCapture(event.pointerId);
           }}
           onPointerMove={(event) => {
             const previous = pointer.current;
-            if (!previous) return;
+            if (!previous || event.pointerId !== previous.id) return;
             const dx = event.clientX - previous.x;
             const dy = event.clientY - previous.y;
-            pointer.current = { x: event.clientX, y: event.clientY };
+            pointer.current = { id: previous.id, x: event.clientX, y: event.clientY };
             setView((previous) => ({ ...previous, x: previous.x + dx, y: previous.y + dy }));
           }}
-          onLostPointerCapture={() => { pointer.current = null; }}
+          onLostPointerCapture={(event) => { if (event.pointerId === pointer.current?.id) pointer.current = null; }}
           onKeyDown={(event) => {
             if (event.key === '+' || event.key === '=') zoom(1.2);
             else if (event.key === '-') zoom(1 / 1.2);
